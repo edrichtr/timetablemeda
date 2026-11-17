@@ -88,7 +88,8 @@ async function openView(role, width, context) {
   await page.setViewportSize({ width, height: 800 });
   page.on('pageerror', error => issues.push(error.message));
   page.on('console', msg => { if (msg.type() === 'error') issues.push(msg.text()); });
-  await page.goto(site + '/index.html');
+  await page.goto(site + '/medatime.html?emulators=1#registration');
+  await page.waitForURL('**/index.html?emulators=1#registration');
   if (role === 'admin') {
     await page.locator('#switch-view').click();
     assert.equal(new URL(page.url()).searchParams.get('view'), 'admin');
@@ -198,7 +199,7 @@ try {
   await denied(updateDoc(doc(staff, 'meda_regs/' + submitted.id), { name: 'Khác' }));
   assert.equal(await emp.locator('#emp-name').getAttribute('readonly'), '');
   const otherStaffTab = await emp.context().newPage();
-  await otherStaffTab.goto(site + '/index.html');
+  await otherStaffTab.goto(site + '/index.html?emulators=1');
   await textAppears(otherStaffTab, '#my-review', fullName);
   await emp.locator('[data-k="4T1"]').click();
   await emp.locator('#next-employee').click(); // Must flush the first person's last edit.

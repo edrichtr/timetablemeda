@@ -1,6 +1,6 @@
 import { SHIFTS, DAY_NAMES, TIMEZONE } from './constants.js';
 import { $, h, pad, ymd, fromYmd, mondayOf, fmtDayMonth, fmtDateTime, dayDate } from './utils.js';
-import api, { localTest, managerView } from './firebase-service.js';
+import api, { localTest, loopback, managerView } from './firebase-service.js';
 import { buildSchedule, resultToCells, sameCells, isLocked, weekRegistrations, isPublished } from './scheduler.js';
 import { exportSchedulePDF } from './pdf-export.js';
 import { getNextResetTime } from './weekly-reset.js';
@@ -554,7 +554,7 @@ function buildAdminConfigUI() {
       h('button', { class: 'btn btn-outline', type: 'button', id: 'lock-toggle', onclick: toggleLock }, 'Khóa đăng ký'),
     ),
     h('p', { class: 'text-muted text-sm' },
-      'Tuần mới tự mở lúc 00:00 thứ Bảy. Chọn tuần sau để chuyển sớm và lưu trữ tuần hiện tại.'),
+      'Chọn tuần sau để lưu tuần hiện tại vào lịch sử và mở đăng ký cho tuần mới.'),
   );
   fillAdminForm();
 }
@@ -760,6 +760,22 @@ export function initApp() {
   const connectionError = localTest
     ? 'Không kết nối được dịch vụ trên máy. Hãy mở scripts/start-local.cmd rồi tải lại trang.'
     : 'Không kết nối được dịch vụ đăng nhập. Kiểm tra kết nối rồi thử lại.';
+  function showAuthError(target, error) {
+    const provider = managerView ? 'Email/Password' : 'Anonymous';
+    if (error.code === 'auth/configuration-not-found') {
+      target.textContent = 'Dự án lichlammeda chưa thiết lập Firebase Authentication. Quản lý cần bật ' + provider + ' để tiếp tục.';
+    } else if (['auth/operation-not-allowed', 'auth/admin-restricted-operation'].includes(error.code)) {
+      target.textContent = 'Quản lý cần bật ' + provider + ' trong Firebase Authentication.';
+    } else {
+      target.textContent = managerView && ['auth/invalid-credential', 'auth/invalid-email', 'auth/wrong-password', 'auth/user-not-found'].includes(error.code)
+        ? 'Đăng nhập thất bại. Kiểm tra tên đăng nhập và mật khẩu.' : connectionError;
+    }
+    if (loopback && !localTest) {
+      const demo = new URL(location.href);
+      demo.searchParams.set('emulators', '1');
+      target.append(' ', h('a', { href: demo.href }, 'Mở bản dữ liệu trên máy'));
+    }
+  }
   const link = $('#switch-view');
   const destination = new URL(location.href);
   destination.hash = '';
@@ -776,8 +792,7 @@ export function initApp() {
       await api.login($('#login-user').value.trim(), $('#login-pass').value);
       $('#login-pass').value = '';
     } catch (error) {
-      $('#login-error').textContent = error.code === 'auth/network-request-failed'
-        ? connectionError : 'Đăng nhập thất bại. Kiểm tra tên đăng nhập và mật khẩu.';
+      showAuthError($('#login-error'), error);
     } finally { $('#login-btn').disabled = false; }
   };
   $('#tab-logout').onclick = () => api.logout().catch(showError);
@@ -798,9 +813,7 @@ export function initApp() {
         api.startEmployee().catch(error => {
           if (version !== session) return;
           $('#loading').hidden = true;
-          $('#banner').textContent = error.code === 'auth/operation-not-allowed' || error.code === 'auth/admin-restricted-operation'
-            ? 'Chưa mở truy cập cho nhân viên. Vui lòng báo quản lý bật Anonymous trong Firebase Authentication.'
-            : connectionError;
+          showAuthError($('#banner'), error);
         });
       }
       return;

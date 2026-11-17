@@ -76,7 +76,7 @@ async function changeCycle(db, { instant = new Date(), settings, expectedWeek, l
     }
     if (current) {
       let archive = db.doc('meda_archive/' + current);
-      if ((await tx.get(archive)).exists) archive = db.doc('meda_archive/' + current + '~' + next.week);
+      if ((await tx.get(archive)).data()) archive = db.doc('meda_archive/' + current + '~' + next.week);
       const schedule = await readPublishedWeek(db, tx, scheduleRef, current, now);
       tx.create(archive, { config: old, schedule,
         registrationsSource: 'meda_regs', archivedAt: now, status: 'completed' });

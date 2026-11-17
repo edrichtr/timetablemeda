@@ -17,7 +17,7 @@ await bundle('firebase', `
     verifyBeforeUpdateEmail, reauthenticateWithCredential, EmailAuthProvider, connectAuthEmulator } from 'firebase/auth';
   export { getFirestore, doc, collection, query, where, getDocs, getDocFromServer, setDoc, onSnapshot,
     deleteDoc, runTransaction, serverTimestamp, connectFirestoreEmulator } from 'firebase/firestore';
-  export { getFunctions, httpsCallable, connectFunctionsEmulator } from 'firebase/functions';
+  export { changeCycle } from './functions/cycle.js';
 `);
 await bundle('pdf', "export { jsPDF } from 'jspdf'; export { autoTable } from 'jspdf-autotable';");
 await copyFile('node_modules/dejavu-fonts-ttf/ttf/DejaVuSans.ttf', out + '/DejaVuSans.ttf');

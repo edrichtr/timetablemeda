@@ -1,4 +1,10 @@
 {
+  "auth": {
+    "providers": {
+      "anonymous": true,
+      "emailPassword": true
+    }
+  },
   "hosting": {
     "public": ".",
     "ignore": [
@@ -13,8 +19,7 @@
       "test-results/**",
       "*.md",
       "*.log",
-      "package*.json",
-      "medatime.html"
+      "package*.json"
     ],
     "rewrites": [
       {

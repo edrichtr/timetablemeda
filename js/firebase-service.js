@@ -4,28 +4,43 @@ import {
   onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut,
   updatePassword, verifyBeforeUpdateEmail, reauthenticateWithCredential, EmailAuthProvider,
   getFirestore, doc, collection, query, where, getDocs, getDocFromServer, setDoc, deleteDoc,
-  onSnapshot, runTransaction, serverTimestamp, getFunctions, httpsCallable,
-  connectAuthEmulator, connectFirestoreEmulator, connectFunctionsEmulator,
+  onSnapshot, runTransaction, serverTimestamp, changeCycle,
+  connectAuthEmulator, connectFirestoreEmulator,
 } from './vendor/firebase.js';
 import { ADMIN_LOGIN_EMAIL, FIREBASE_CONFIG } from './constants.js';
 import { cleanRegistration } from './utils.js';
 
-export const localTest = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) &&
-  new URLSearchParams(location.search).get('emulators') !== '0';
-export const managerView = new URLSearchParams(location.search).get('view') === 'admin';
+export const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const params = new URLSearchParams(location.search);
+// Firebase Hosting's local emulator uses port 5000. Plain static servers use the published backend.
+export const localTest = loopback && (params.get('emulators') === '1' ||
+  (!params.has('emulators') && location.port === '5000'));
+export const managerView = params.get('view') === 'admin';
 const app = initializeApp(
   localTest ? { ...FIREBASE_CONFIG, projectId: 'demo-meda', apiKey: 'demo-key' } : FIREBASE_CONFIG,
   managerView ? 'meda-manager' : 'meda-employee',
 );
 const auth = initializeAuth(app, { persistence: managerView ? browserSessionPersistence : browserLocalPersistence });
 const db = getFirestore(app);
-const functions = getFunctions(app, 'asia-southeast1');
 const authEmulatorUrl = 'http://127.0.0.1:9099';
 if (localTest) {
   connectAuthEmulator(auth, authEmulatorUrl, { disableWarnings: true });
   connectFirestoreEmulator(db, '127.0.0.1', 8080);
-  connectFunctionsEmulator(functions, '127.0.0.1', 5001);
 }
+
+// Use the same atomic week transition in a static client and the scheduled function.
+const weekDatabase = {
+  doc: path => doc(db, path),
+  collection: name => ({ doc: () => doc(collection(db, name)) }),
+  runTransaction: apply => runTransaction(db, tx => apply({
+    get: ref => tx.get(ref),
+    set: (ref, value) => tx.set(ref, value),
+    update: (ref, value) => tx.update(ref, value),
+    delete: ref => tx.delete(ref),
+    // Archive rules only allow creation, so a colliding ID aborts the transaction.
+    create: (ref, value) => tx.set(ref, value),
+  })),
+};
 
 const stateDoc = key => doc(db, 'meda', key);
 const regDoc = id => doc(db, 'meda_regs', id);
@@ -76,7 +91,7 @@ export default {
     tx.set(ref, { ...record, ts: existing.exists() ? existing.get('ts') : serverTimestamp() });
   }),
   deleteReg: id => deleteDoc(regDoc(id)),
-  updateWeek: data => httpsCallable(functions, 'updateWeek')(data),
+  updateWeek: data => changeCycle(weekDatabase, data),
   setSchedule: data => setDoc(stateDoc('schedule'), data),
   clearSchedule: week => runTransaction(db, async tx => {
     const ref = stateDoc('schedule');

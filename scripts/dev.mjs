@@ -25,6 +25,8 @@ const args = ['emulators:start', '--config', resolve('firebase.json'), '--projec
   '--export-on-exit=' + target];
 const source = latest || resolve('.tools/local-login-data');
 if (existsSync(manifest(source))) args.push('--import=' + source);
+console.log('Trang nhân viên dùng dữ liệu trên máy: http://127.0.0.1:5500/index.html?emulators=1');
+console.log('Trang quản lý dùng dữ liệu trên máy: http://127.0.0.1:5500/index.html?emulators=1&view=admin');
 
 const suite = spawn(process.execPath, [resolve('node_modules/firebase-tools/lib/bin/firebase.js'), ...args], {
   cwd: privateDir, stdio: 'inherit',
