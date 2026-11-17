@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f5d50">
+  <meta name="description" content="Lịch làm việc và đăng ký ca hằng tuần tại Mê Đá">
+  <title>Mê Đá · Lịch làm theo tuần</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<main class="app-container">
+  <header class="app-header">
+    <div class="header-accent"></div>
+    <div class="header-content">
+      <img class="header-logo" src="assets/me-da.jpg" width="960" height="358" alt="Mê Đá – Văn Khê">
+      <div class="header-text"><h1>Lịch làm theo tuần</h1><p id="page-subtitle"></p></div>
+      <a id="switch-view" class="nav-tab" href="?view=admin" hidden>Dành cho quản lý</a>
+      <button type="button" id="tab-logout" class="nav-tab" hidden>Đăng xuất</button>
+    </div>
+  </header>
+  <div id="banner" role="alert"></div>
+  <p id="loading" role="status">Đang tải…</p>
+  <section class="card login-card" id="login-view" hidden>
+    <div class="card-header"><h2>Đăng nhập quản lý</h2></div>
+    <form id="login-form" class="login-form">
+      <div class="form-group"><label for="login-user">Tên đăng nhập hoặc email</label><input class="input" id="login-user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+      <div class="form-group"><label for="login-pass">Mật khẩu</label><input class="input" id="login-pass" type="password" autocomplete="current-password" required></div>
+      <button type="submit" id="login-btn" class="btn btn-primary">Đăng nhập</button>
+      <p id="login-error" class="field-error" role="alert"></p>
+    </form>
+  </section>
+  <div id="dashboard" hidden>
+    <nav class="nav-tabs" aria-label="Điều hướng lịch làm việc">
+      <a class="nav-tab" href="#status-card">Tổng quan</a><a class="nav-tab" href="#weekly">Lịch tuần</a>
+      <a class="nav-tab" data-employee href="#registration">Đăng ký ca</a><a class="nav-tab" href="#review">Đăng ký đã gửi</a>
+      <a class="nav-tab" href="#management" data-admin hidden>Quản lý lịch</a><a class="nav-tab" href="#history" data-admin hidden>Lịch sử &amp; PDF</a>
+    </nav>
+    <section class="card overview" id="status-card">
+      <div class="card-header"><h2>Tổng quan tuần</h2><span class="status-badge" id="status-badge">—</span></div>
+      <div class="status-grid">
+        <div class="status-item"><span class="status-label">Tuần làm việc</span><strong class="status-value" id="wk-range">—</strong></div>
+        <div class="status-item"><span class="status-label">Hạn chót · giờ Việt Nam</span><strong class="status-value" id="dl-text">—</strong></div>
+        <div class="status-item"><span class="status-label">Mở tuần kế tiếp</span><strong class="status-value" id="next-reset">—</strong></div>
+        <div class="status-item" data-admin hidden><span class="status-label">Số người đăng ký</span><strong class="status-value" id="reg-count">—</strong></div>
+      </div>
+      <div id="timer"><div class="countdown">
+        <span><b id="cd-d">00</b> ngày</span><span><b id="cd-h">00</b> giờ</span>
+        <span><b id="cd-m">00</b> phút</span><span><b id="cd-s">00</b> giây</span>
+      </div><p class="countdown-msg" id="cd-msg"></p></div>
+    </section>
+    <section class="card" id="weekly"><div class="card-header"><h2>Lịch làm chung</h2></div><div id="emp-schedule"></div></section>
+    <section class="card" id="registration" data-employee><div class="card-header"><h2>Đăng ký ca của bạn</h2></div><p class="text-secondary">Nhập tên và chọn ca để tự động lưu. Khi dùng chung máy, sửa xong rồi bấm “Người tiếp theo” để đóng phiếu của bạn và mở phiếu mới.</p><div id="form"></div></section>
+    <section class="card" id="review"><div class="card-header"><h2>Đăng ký đã gửi</h2></div><div id="my-review" data-employee></div>
+      <div data-admin hidden><h3 id="roster-title">Danh sách đăng ký</h3><div id="roster"></div></div>
+    </section>
+    <div data-admin hidden>
+      <section class="card" id="management"><div class="card-header"><h2>Quản lý lịch</h2></div><div id="admin-config"></div>
+        <h3>Lịch tự động xếp &amp; công bố</h3><div id="admin-schedule"></div></section>
+      <section class="card" id="history"><div class="card-header"><h2>Lịch sử tuần trước</h2></div><div id="admin-archives"></div></section>
+      <section class="card"><div class="card-header"><h2>Tài khoản quản trị</h2></div><div id="admin-account"></div></section>
+    </div>
+  </div>
+  <footer class="app-footer">Mê Đá · Lịch nhân viên</footer>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module">
+  import('./js/app.js').then(({ initApp }) => initApp()).catch(() => {
+    document.getElementById('loading').textContent = 'Không tải được ứng dụng. Vui lòng tải lại trang.';
+  });
+</script>
+</body>
+</html>

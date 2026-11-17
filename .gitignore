@@ -1,0 +1,6 @@
+.tools/
+node_modules/
+.firebase/
+*-debug.log
+*.log
+test-results/

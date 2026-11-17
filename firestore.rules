@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function role() {
+      return get(/databases/$(database)/documents/meda_roles/$(request.auth.uid)).data.role;
+    }
+    function anonymousEmployee() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    function member() { return anonymousEmployee() || (request.auth != null && role() in ['admin', 'employee']); }
+    function admin() { return request.auth != null && !anonymousEmployee() && role() == 'admin'; }
+    function config() { return get(/databases/$(database)/documents/meda/config).data; }
+    function open(c) {
+      return !c.get('locked', false) &&
+        (c.get('forceOpen', false) || request.time.toMillis() < c.deadlineMs);
+    }
+    match /meda_roles/{uid} {
+      allow get: if request.auth != null && !anonymousEmployee() && request.auth.uid == uid;
+    }
+    match /meda/config {
+      allow get: if member();
+    }
+    match /meda/schedule {
+      allow get: if member() && (!exists(/databases/$(database)/documents/meda/schedule) || resource.data.week == config().week);
+      function canPublish() {
+        return admin() && request.resource.data.week == config().week && !open(config()) && request.resource.data.cells is map;
+      }
+      allow create: if canPublish();
+      allow update: if canPublish() && resource.data.week == request.resource.data.week;
+      allow delete: if admin() && resource.data.week == config().week;
+    }
+    match /meda_regs/{id} {
+      function ownId() {
+        let week = config().week;
+        let legacy = anonymousEmployee() ? '' : get(/databases/$(database)/documents/meda_roles/$(request.auth.uid)).data.get('legacyRegistrationId', '');
+        return legacy.matches('^' + week + '_.+') ? id == legacy : id == week + '_' + request.auth.uid;
+      }
+      function validRegistration() {
+        let c = config();
+        let r = request.resource.data;
+        return member() && ownId() && open(c) && r.week == c.week && r.owner == request.auth.uid &&
+          r.keys().hasOnly(['id', 'name', 'week', 'owner', 'slots', 'ts']) && r.id == id &&
+          r.name is string && r.name.size() > 0 && r.name.size() <= 30 &&
+          r.slots is map && r.slots.size() > 0 && r.slots.values().toSet().hasOnly([true]) &&
+          r.slots.keys().hasOnly(['0C','0T1','0T2','1C','1T1','1T2','2C','2T1','2T2',
+                                  '3C','3T1','3T2','4C','4T1','4T2','5C','5T1','5T2','6C','6T1','6T2']);
+      }
+      allow get: if admin() || (member() && ownId() &&
+        (!exists(/databases/$(database)/documents/meda_regs/$(id)) || ownsRecord()));
+      function ownsRecord() {
+        return resource.data.get('owner', '') == request.auth.uid ||
+          (!anonymousEmployee() && !('owner' in resource.data) && id == get(/databases/$(database)/documents/meda_roles/$(request.auth.uid)).data.get('legacyRegistrationId', ''));
+      }
+      allow list: if admin();
+      allow create: if validRegistration() && request.resource.data.ts == request.time;
+      allow update: if validRegistration() && ownsRecord() && resource.data.week == config().week && request.resource.data.ts == resource.data.ts;
+      allow delete: if admin() && resource.data.week == config().week;
+    }
+    match /meda_archive/{week} {
+      allow read: if admin();
+    }
+  }
+}
