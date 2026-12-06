@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#2f5d50">
-  <meta name="description" content="Lịch làm việc và đăng ký ca hằng tuần tại Mê Đá">
+  <meta name="description" content="Lịch làm việc, đăng ký ca và checklist cuối ca tại Mê Đá">
   <title>Mê Đá · Lịch làm theo tuần</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="css/styles.css">
@@ -20,6 +20,16 @@
       <button type="button" id="tab-logout" class="nav-tab" hidden>Đăng xuất</button>
     </div>
   </header>
+  <nav class="employee-actions" id="employee-actions" aria-label="Công việc nhân viên" hidden>
+    <a class="btn btn-primary" href="#registration">Đăng ký ca</a>
+    <a class="btn btn-outline" href="#checklist">Checklist cuối ca</a>
+  </nav>
+  <section class="card" id="checklist" aria-labelledby="checklist-title" hidden>
+    <div class="card-header"><h2 id="checklist-title">Checklist cuối ca</h2></div>
+    <p class="text-secondary">Điền checklist cho ca của bạn. Nếu Google yêu cầu đăng nhập, hãy mở form trong tab mới.</p>
+    <a class="btn btn-outline btn-sm" id="checklist-external" target="_blank" rel="noopener noreferrer">Mở Google Form</a>
+    <iframe class="checklist-frame" id="checklist-frame" title="Google Form checklist cuối ca" loading="lazy"></iframe>
+  </section>
   <div id="banner" role="alert"></div>
   <p id="loading" role="status">Đang tải…</p>
   <section class="card login-card" id="login-view" hidden>
@@ -66,6 +76,8 @@
 </main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module">
+  import { initChecklist } from './js/checklist-view.js';
+  initChecklist();
   import('./js/app.js').then(({ initApp }) => initApp()).catch(() => {
     document.getElementById('loading').textContent = 'Không tải được ứng dụng. Vui lòng tải lại trang.';
   });
