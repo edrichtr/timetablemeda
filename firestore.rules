@@ -27,6 +27,9 @@ service cloud.firestore {
       allow create, update: if admin() && request.resource.data.week is string &&
         request.resource.data.deadlineMs is int && request.resource.data.per is int;
     }
+    match /meda/checklistForm {
+      allow get: if true;
+    }
     match /meda/{marker} {
       allow create, update: if admin() && marker in ['cycle', 'lastReset'];
     }
@@ -93,6 +96,9 @@ service cloud.firestore {
       allow get: if admin();
     }
     match /meda_checklist_weeks/{week} {
+      allow read: if admin();
+    }
+    match /meda_checklist_submissions/{response} {
       allow read: if admin();
     }
     match /meda_registration_weeks/{week} {

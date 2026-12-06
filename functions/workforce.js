@@ -90,14 +90,19 @@ function checklistItems(week, cells, staff, oldItems, changedAt) {
         continue;
       }
       const key = assignmentsKey(person.code, date, code);
-      items[key] = { code: person.code, name: person.name, date, shift: code, startsAt, endsAt,
+      items[key] = { ...oldItems[key], code: person.code, name: person.name, date, shift: code, startsAt, endsAt,
         submittedAt: oldItems[key]?.submittedAt ?? null, notified: oldItems[key]?.notified ?? false };
     }
   }
   return { items, unmatched: [...unmatched] };
 }
 
-function nextCheckAt(items, activatedAt = 0) {
+function checklistTrackingStart(settings) {
+  return settings?.matchingEnabled === false ? null : settings?.matchingSince ?? settings?.activatedAt ?? null;
+}
+
+function nextCheckAt(items, activatedAt) {
+  if (!Number.isFinite(activatedAt)) return null;
   let next = Infinity;
   for (const item of Object.values(items)) {
     if (item.startsAt >= activatedAt && item.submittedAt == null && !item.notified) {
@@ -142,7 +147,7 @@ async function syncPublication(db, week, now = Date.now(), refreshStaff = false)
         [slot, Array.isArray(people) ? people.filter(person => typeof person?.name === 'string') : []]));
     }
     const { items, unmatched } = checklistItems(week, cells, staffFrom(staff), old?.items || {}, changedAt);
-    tx.set(ref, { week, version, items, nextCheckAt: nextCheckAt(items, settings.get('activatedAt')) });
+    tx.set(ref, { week, version, items, nextCheckAt: nextCheckAt(items, checklistTrackingStart(settings.data())) });
     if (publication.exists && version !== old?.version) {
       const names = Object.fromEntries(Object.entries(cells).map(([slot, regs]) => [slot, regs.map(reg => reg.name)]));
       const note = unmatched.length ? '\n\nChưa ghép được mã nhân viên: ' + unmatched.join(', ') : '';
@@ -228,7 +233,7 @@ async function reviewRegistrationDeadline(db, now) {
 }
 
 async function reviewMissingChecklists(db, now) {
-  const activatedAt = (await settingsRef(db).get()).get('activatedAt');
+  const activatedAt = checklistTrackingStart((await settingsRef(db).get()).data());
   if (!Number.isFinite(activatedAt)) return;
   const ready = await db.collection('meda_checklist_weeks').where('nextCheckAt', '<=', now).limit(12).get();
   for (const snapshot of ready.docs) {
@@ -252,7 +257,7 @@ async function reviewMissingChecklists(db, now) {
 }
 
 module.exports = {
-  settingsRef, checklistWeek, matchChecklist, shiftFor, workWeek, formatInstant, nextCheckAt,
+  settingsRef, checklistWeek, matchChecklist, shiftFor, workWeek, formatInstant, checklistTrackingStart, nextCheckAt,
   checklistItems, syncPublication, syncCurrentPublications, queueRegistration,
   reviewRegistrationDeadline, reviewMissingChecklists,
 };

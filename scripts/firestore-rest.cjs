@@ -140,7 +140,7 @@ function createFirestore({ projectId, request, newId, wait = () => {} }) {
       } catch (error) {
         try { await request(documents + ':rollback', { transaction }); } catch { /* The server may have already closed it. */ }
         if (error.code !== 'ABORTED' || attempt >= 3) throw error;
-        wait(150 * (attempt + 1));
+        await wait(150 * (attempt + 1) + Math.floor(Math.random() * 150));
       }
     }
   }

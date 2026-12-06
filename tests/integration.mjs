@@ -22,21 +22,24 @@ for (const key of ['FIRESTORE_EMULATOR_HOST', 'FIREBASE_AUTH_EMULATOR_HOST']) {
 }
 const server = adminApp({ projectId }, 'fixtures');
 const db = database(server);
-const restDb = createFirestore({ projectId, newId: randomUUID, async request(path, body) {
-  const response = await fetch('http://' + process.env.FIRESTORE_EMULATOR_HOST + '/v1/' + path, {
-    method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const result = await response.json();
-  if (response.ok) return result;
-  throw Object.assign(new Error(JSON.stringify(result)), { code: result.error?.status });
-} });
+const restDb = createFirestore({ projectId, newId: randomUUID, wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  async request(path, body) {
+    const response = await fetch('http://' + process.env.FIRESTORE_EMULATOR_HOST + '/v1/' + path, {
+      method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (response.ok) return result;
+    throw Object.assign(new Error(JSON.stringify(result)), { code: result.error?.status });
+  },
+});
 const site = process.env.MEDA_TEST_SITE || 'http://127.0.0.1:5000';
 const week = activeMonday(new Date());
 const offsetDay = days => new Date(Date.parse(week) + days * 86400000).toISOString().slice(0, 10);
 const oldWeek = offsetDay(-7), nextWeek = offsetDay(7);
 const saturday = new Date(offsetDay(5) + 'T00:00:00+07:00').toISOString();
 const password = 'Test-only-80692';
+const updatedPassword = 'Updated-local-pass1';
 const fullName = 'Đặng Nguyễn Thảo Vy';
 const nextName = 'Trần Minh Khôi';
 const key = d => String(d).padStart(3, '0');
@@ -61,7 +64,7 @@ for (const role of ['employee', 'admin', 'unassigned', 'legacy']) {
     role === 'legacy' ? { role: 'employee', legacyRegistrationId: legacyId } : { role });
 }
 const clients = [];
-async function client(role) {
+async function client(role, loginPassword = password) {
   const app = initializeApp({ apiKey: 'demo-key', projectId }, role);
   clients.push(app);
   const auth = getAuth(app);
@@ -70,7 +73,7 @@ async function client(role) {
   const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
   connectFirestoreEmulator(store, host, Number(port));
   if (role === 'anonymous') await signInAnonymously(auth);
-  else if (role !== 'guest') await signInWithEmailAndPassword(auth, role + '@meda.test', password);
+  else if (role !== 'guest') await signInWithEmailAndPassword(auth, role + '@meda.test', loginPassword);
   return store;
 }
 const denied = operation => assert.rejects(operation, e => e.code === 'permission-denied');
@@ -80,11 +83,13 @@ assert.equal((await getDoc(doc(staff, 'meda/config'))).get('week'), week);
 await denied(getDoc(doc(staff, 'meda_roles/' + staffUid)));
 await denied(getDocs(collection(staff, 'meda_archive')));
 await denied(getDocs(collection(staff, 'meda_regs')));
-for (const name of ['meda_staff', 'meda_checklist_weeks', 'meda_registration_weeks', 'meda_publications']) {
+for (const name of ['meda_staff', 'meda_checklist_weeks', 'meda_checklist_submissions', 'meda_registration_weeks', 'meda_publications']) {
   await denied(getDocs(collection(staff, name)));
 }
 await denied(getDoc(doc(staff, 'meda_operations/checklist')));
 await denied(getDoc(doc(guest, 'meda/config')));
+await denied(getDocs(collection(guest, 'meda')));
+await denied(setDoc(doc(staff, 'meda/checklistForm'), { url: 'https://example.com/' }));
 await denied(getDoc(doc(unknown, 'meda/config')));
 await denied(setDoc(doc(staff, 'meda_roles/' + staffUid), { role: 'admin' }));
 await denied(updateDoc(doc(staff, 'meda/config'), { locked: true }));
@@ -171,9 +176,16 @@ try {
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>Checklist giả lập</h1>' }));
   await emp.locator('#employee-actions a[href="#checklist"]').click();
   await emp.frameLocator('#checklist-frame').getByText('Checklist giả lập').waitFor();
-  assert.equal(await emp.locator('#checklist-external').getAttribute('href'), 'https://forms.gle/bcHCH4hJnaB5nGZ36');
+  assert.equal(await emp.locator('#checklist-external').getAttribute('href'), 'https://forms.gle/AKAbMHwniQSS1ptg9');
+  assert.match(await emp.locator('#checklist-frame').getAttribute('src'), /1FAIpQLSfVIlcPTrKjf4EWkSth-qwfevBXUHHTj-zSu2L90gkDoJGxTA\/viewform\?embedded=true$/);
+  const currentForm = 'https://docs.google.com/forms/d/e/demo-responder/viewform?resourcekey=testing';
+  await db.doc('meda/checklistForm').set({ url: currentForm });
+  assert.equal((await getDoc(doc(guest, 'meda/checklistForm'))).get('url'), currentForm);
+  await emp.reload();
+  await emp.frameLocator('#checklist-frame').getByText('Checklist giả lập').waitFor();
+  assert.equal(await emp.locator('#checklist-frame').getAttribute('src'), currentForm + '&embedded=true');
   await emp.locator('#employee-actions a[href="#registration"]').click();
-  assert.equal(await emp.locator('#checklist').isVisible(), false);
+  await emp.locator('#checklist').waitFor({ state: 'hidden' });
   for (const [code, name] of [['NV01', fullName], ['NV02', nextName]]) {
     await manager.locator('#staff-code').fill(code);
     await manager.locator('#staff-name').fill(name);
@@ -317,12 +329,12 @@ try {
   assert.equal(saved.size, 1);
   assert.equal(saved.docs[0].get('name'), fullName);
   await adminAfter.locator('#current-pass').fill(password);
-  await adminAfter.locator('#new-pass').fill('Updated-local-pass1');
+  await adminAfter.locator('#new-pass').fill(updatedPassword);
   await adminAfter.locator('#admin-account button').click();
   await textAppears(adminAfter, '#toast', 'Đã cập nhật mật khẩu');
   await adminAfter.locator('#tab-logout').click();
   await adminAfter.locator('#login-user').fill('admin@meda.test');
-  await adminAfter.locator('#login-pass').fill('Updated-local-pass1');
+  await adminAfter.locator('#login-pass').fill(updatedPassword);
   await adminAfter.locator('#login-btn').click();
   await adminAfter.locator('#admin-week').waitFor();
   await empAfter.context().close();
@@ -363,8 +375,14 @@ async function checkOperations(manager) {
   const send = body => recordSubmission(restDb, body, Date.now());
   const form = { type: 'submission', formId, responseId: 'checklist-1', employee: 'NV01',
     date: fixtureWeek, shift: 'Chiều', submittedAt: endsAt,
-    answers: [{ label: 'Vệ sinh', value: 'Đã vệ sinh máy pha.' }, { label: 'Bàn giao', value: 'Đã chốt sổ.' }] };
+    answers: [{ label: 'Vệ sinh', type: 'MULTIPLE_CHOICE', value: 'Hoàn thành' },
+      { label: 'Kiểm tra quầy', type: 'GRID', value: '', rows: [{ label: 'Lau máy pha', value: 'Chưa hoàn thành' }] },
+      { label: 'Bàn giao', type: 'PARAGRAPH_TEXT', value: 'Đã chốt sổ.\n<img src=x onerror=alert(1)>' }] };
   assert.deepEqual((await Promise.all([send(form), send(form)])).sort(), ['accepted', 'duplicate']);
+  const responsePath = 'meda_checklist_submissions/' + messageRef(db, 'checklist', formId, form.responseId).id;
+  assert.deepEqual((await db.doc(responsePath).get()).get('assessment'), { completed: 1, incomplete: 1 });
+  for (const user of [staff, guest, unknown, legacy]) await denied(getDoc(doc(user, responsePath)));
+  await denied(setDoc(doc(await client('admin', updatedPassword), responsePath), { answers: [] }));
   await reviewMissingChecklists(restDb, endsAt + 60000);
   await reviewMissingChecklists(restDb, endsAt + 60000);
   const readQueue = async () => (await db.collection('meda_zalo_queue').get()).docs.map(doc => doc.get('parts').join('\n'));
@@ -376,6 +394,12 @@ async function checkOperations(manager) {
   const messages = await readQueue();
   assert.equal(messages.filter(message => message.startsWith('Checklist đúng hạn')).length, 1);
   assert.ok(messages.some(message => message.includes('Checklist nộp muộn') && message.includes('Đã chốt sổ.')));
+  assert.equal(await send({ ...form, responseId: 'checklist-3', submittedAt: endsAt + 120000,
+    answers: [{ label: 'Vệ sinh', type: 'MULTIPLE_CHOICE', value: 'Đạt' }] }), 'accepted');
+  assert.equal(await send({ ...form, responseId: 'checklist-4', submittedAt: endsAt + 60000 }), 'accepted');
+  const recorded = (await db.doc('meda_checklist_weeks/' + fixtureWeek).get()).get('items')[fixtureWeek + '|C|NV01'];
+  assert.equal(recorded.submittedAt, endsAt);
+  assert.deepEqual(recorded.assessment, { completed: 1, incomplete: 0 });
 
   const deadline = Date.now();
   await db.doc('meda/config').set({ week: fixtureWeek, per: 2, deadlineMs: deadline, deadline: new Date(deadline).toISOString() });
@@ -394,10 +418,41 @@ async function checkOperations(manager) {
   const queuedRegistration = (await messageRef(db, 'registration', registration.id).get()).get('parts').join('\n');
   assert.match(queuedRegistration, /Thứ 7 2026-01-03: Ca 1 tối/);
   await manager.locator('#performance-month').fill('2025-12');
-  await manager.locator('#admin-performance button').click();
+  await manager.getByRole('button', { name: 'Cập nhật', exact: true }).click();
   await textAppears(manager, '#admin-performance tr', '100%');
+  const first = manager.locator('#admin-performance tbody tr').filter({ hasText: 'NV01' });
   const second = manager.locator('#admin-performance tbody tr').filter({ hasText: 'NV02' });
+  assert.deepEqual((await first.locator('td').allTextContents()).slice(5, 8), ['1', '0', '100%']);
   assert.deepEqual((await second.locator('td').allTextContents()).slice(0, 4), ['1', '0', '1', '0']);
+  assert.deepEqual((await second.locator('td').allTextContents()).slice(5, 8), ['1', '1', '50%']);
+
+  const batch = db.batch();
+  for (let i = -1; i < 20; i++) {
+    batch.set(db.doc('meda_checklist_submissions/pagination-' + i), { employee: 'Phiếu ' + i,
+      submittedAt: Date.parse('2025-12-01T00:00:00+07:00') + i, status: 'unmatched', answers: [] });
+  }
+  await batch.commit();
+  await manager.getByText('Câu trả lời checklist theo ngày nộp', { exact: true }).click();
+  const raw = manager.locator('.checklist-response').filter({ hasText: 'NV02' });
+  await raw.locator('summary').click();
+  await textAppears(manager, '.checklist-response[open] dl', 'Lau máy pha');
+  assert.equal(await raw.locator('img').count(), 0);
+  assert.match(await raw.innerText(), /<img src=x onerror=alert\(1\)>/);
+  await manager.getByRole('button', { name: 'Tải thêm', exact: true }).click();
+  await textAppears(manager, '.checklist-response summary', 'Phiếu 0');
+  assert.equal(await manager.locator('.checklist-response').count(), 24);
+  assert.equal(await manager.locator('.checklist-response').filter({ hasText: 'Phiếu -1' }).count(), 0);
+
+  const nextId = 'demo-form-replacement';
+  const nextUrl = 'https://docs.google.com/forms/d/e/replaced-checklist/viewform';
+  assert.equal(await activateChecklist(restDb, nextId, deadline, { publishedUrl: nextUrl }), null);
+  assert.equal(await activateChecklist(restDb, nextId, deadline, { replacesFormId: formId,
+    publishedUrl: nextUrl, matchingEnabled: false }), deadline);
+  assert.equal(await send(form), 'wrong-form');
+  assert.equal(await send({ ...form, formId: nextId, responseId: 'checklist-5', submittedAt: deadline }), 'accepted');
+  assert.equal((await db.doc('meda/checklistForm').get()).get('url'), nextUrl);
+  const unmatchedRef = messageRef(db, 'checklist', nextId, 'checklist-5');
+  assert.equal((await db.doc('meda_checklist_submissions/' + unmatchedRef.id).get()).get('status'), 'unmatched');
 
   const outgoing = messageRef(db, 'retry-test');
   const text = 'Bàn giao '.repeat(260);

@@ -17,22 +17,23 @@ export function performanceRows(staff, data, range, checklistStart, now = Date.n
     if (!rows.has(code)) {
       rows.set(code, {
         code, name: names.get(code) || name, onTime: 0, late: 0, missing: 0,
-        registered: 0, missedRegistration: 0,
+        registered: 0, missedRegistration: 0, completed: 0, incomplete: 0,
       });
     }
     return rows.get(code);
   }
   for (const person of staff) if (person.active) employee(person.code, person.name);
-  if (Number.isFinite(checklistStart)) {
-    for (const week of data.checklists) {
-      for (const item of Object.values(week.items || {})) {
-        if (item.date < range.firstDay || item.date >= range.nextMonth ||
-            item.startsAt < checklistStart || item.endsAt > now) continue;
-        const row = employee(item.code, item.name);
-        if (item.submittedAt == null) row.missing++;
-        else if (item.submittedAt <= item.endsAt) row.onTime++;
-        else row.late++;
-      }
+  for (const week of data.checklists) {
+    for (const item of Object.values(week.items || {})) {
+      if (item.date < range.firstDay || item.date >= range.nextMonth || item.endsAt > now) continue;
+      const tracked = item.notified || (Number.isFinite(checklistStart) && item.startsAt >= checklistStart);
+      if (item.submittedAt == null && !tracked) continue;
+      const row = employee(item.code, item.name);
+      if (item.submittedAt == null) row.missing++;
+      else if (item.submittedAt <= item.endsAt) row.onTime++;
+      else row.late++;
+      row.completed += item.assessment?.completed ?? 0;
+      row.incomplete += item.assessment?.incomplete ?? 0;
     }
   }
   for (const week of data.registrations) {

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import workforce from '../functions/workforce.js';
 import zalo from '../functions/zalo.js';
 import spark from '../scripts/spark-operations.cjs';
+import checklistResults from '../functions/checklist-results.js';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { monthRange, performanceRows } from '../js/workforce-report.js';
+import { checklistEmbedUrl, checklistResponderUrl } from '../js/checklist-form-url.js';
 
 const roster = [
   { code: 'NV01', name: 'Đỗ Hà', active: true },
@@ -39,14 +41,42 @@ test('monthly totals use actual shift dates and exclude shifts before the form w
   const item = (date, submittedAt, startsAt = 3, endsAt = 4) =>
     ({ code: 'NV01', name: 'Đỗ Hà', date, startsAt, endsAt, submittedAt });
   const data = { checklists: [{ items: {
-    first: item('2026-12-04', 4), late: item('2026-12-05', 5), missing: item('2026-12-06', null),
+    first: { ...item('2026-12-04', 4), assessment: { completed: 2, incomplete: 1 } },
+    late: item('2026-12-05', 5), missing: item('2026-12-06', null),
     earlier: item('2026-12-03', null, 1), other: item('2027-01-01', null),
     future: item('2026-12-18', null, 5, 12),
   } }], registrations: [{ employees: [{ ...roster[0], registered: true }, { ...roster[1], registered: false }] }] };
   const first = performanceRows(roster, data, december, 2, 10).find(row => row.code === 'NV01');
   assert.deepEqual(first, {
     code: 'NV01', name: 'Đỗ Hà', onTime: 1, late: 1, missing: 1, registered: 1, missedRegistration: 0,
+    completed: 2, incomplete: 1,
   });
+  const paused = performanceRows(roster, data, december, null, 10).find(row => row.code === 'NV01');
+  assert.deepEqual(paused, { ...first, missing: 0 });
+});
+
+test('performance counts explicit answers and configured tasks while preserving all response text', () => {
+  const grid = { label: 'Cuối ca', type: 'GRID', value: '', rows: [
+    { label: 'Vệ sinh', value: 'Chưa hoàn thành' }, { label: 'Bàn giao', value: 'Đã làm' },
+    { label: 'Tủ lạnh', value: 'Không áp dụng' },
+  ] };
+  const answers = [
+    grid, { type: 'MULTIPLE_CHOICE', value: ' ĐẠT YÊU CẦU ' }, { type: 'LIST', value: 'Không' },
+    { type: 'TEXT', value: 'Không đạt' }, { type: 'CHECKBOX', value: 'Đạt' },
+    { type: 'CHECKBOX', value: 'Lau quầy', selected: ['Lau quầy'], requiredChoices: ['Lau quầy', 'Chốt sổ'] },
+  ];
+  assert.deepEqual(checklistResults.assessChecklist(answers), { completed: 3, incomplete: 2 });
+  assert.match(checklistResults.describeAnswer(grid), /Tủ lạnh: Không áp dụng/);
+});
+
+test('only official Google Forms responder URLs can be embedded', () => {
+  const response = 'https://docs.google.com/forms/d/e/a-demo_form/viewform';
+  assert.equal(checklistEmbedUrl(response + '?resourcekey=needed&usp=share'), response + '?resourcekey=needed&embedded=true');
+  assert.equal(checklistEmbedUrl(response), response + '?embedded=true');
+  for (const url of ['https://docs.google.com/forms/d/a-demo_form/edit', 'https://docs.google.com.example.com/forms/d/demo/viewform',
+    'https://docs.google.com/forms/d/demo/viewform?continue=http://other#fragment', 'https://example.com/form']) {
+    assert.equal(checklistResponderUrl(url), null);
+  }
 });
 
 test('Zalo message parts fit the API limit and preserve Vietnamese text and emoji', () => {
@@ -74,7 +104,7 @@ test('the Apps Script bundle lists only the supplied Form without a Node runtime
     FormApp: { openById: id => {
       assert.equal(id, 'demo_checklist_form');
       return { getTitle: () => 'Checklist Mê Đá', getPublishedUrl: () => 'https://forms.gle/bcHCH4hJnaB5nGZ36',
-        getItems: () => [{ getId: () => 101, getTitle: () => 'Mã nhân viên' }] };
+        getItems: () => [{ getId: () => 101, getTitle: () => 'Mã nhân viên', getType: () => 'TEXT' }] };
     } },
     console: { log: value => log.push(value) },
   };

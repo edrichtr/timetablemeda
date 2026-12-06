@@ -2,6 +2,7 @@ import { TIMEZONE } from './constants.js';
 import { $, h, fmtDateTime } from './utils.js';
 import { EMPLOYEE_CODE } from './vendor/scheduling.js';
 import { monthRange, performanceRows } from './workforce-report.js';
+import { checklistResponsesView } from './checklist-responses-view.js';
 
 function table(labels, rows) {
   return h('div', { class: 'table-scroll workforce-table' },
@@ -83,6 +84,7 @@ export function mountWorkforce(api) {
   });
   const connection = h('p', { class: 'text-sm text-muted', role: 'status' });
   const output = h('div', { 'aria-live': 'polite' });
+  const responses = h('div');
   $('#admin-performance').replaceChildren(
     h('div', { class: 'form-actions' },
       h('div', { class: 'form-group' }, h('label', { for: 'performance-month' }, 'Tháng'), month),
@@ -90,6 +92,7 @@ export function mountWorkforce(api) {
     ),
     connection,
     output,
+    responses,
   );
 
   function renderReport() {
@@ -99,19 +102,27 @@ export function mountWorkforce(api) {
     output.replaceChildren(
       !hasActivity && h('p', { class: 'text-secondary' }, 'Chưa có ca hoặc tuần đăng ký đến hạn trong tháng này.'),
       !!rows.length && table(
-        ['Nhân viên', 'Ca đến hạn', 'Checklist đúng hạn', 'Nộp muộn', 'Chưa nộp', '% checklist đúng hạn', 'Tuần đăng ký đúng hạn', 'Tuần trễ hoặc thiếu'],
+        ['Nhân viên', 'Ca đến hạn', 'Checklist đúng hạn', 'Nộp muộn', 'Chưa nộp', '% checklist đúng hạn',
+          'Mục đạt', 'Mục chưa đạt', '% mục đạt', 'Tuần đăng ký đúng hạn', 'Tuần trễ hoặc thiếu'],
         rows.map(row => {
           const shifts = row.onTime + row.late + row.missing;
+          const assessed = row.completed + row.incomplete;
           return [row.name + ' (' + row.code + ')', String(shifts), String(row.onTime), String(row.late),
-            String(row.missing), rate(row.onTime, shifts), String(row.registered), String(row.missedRegistration)];
+            String(row.missing), rate(row.onTime, shifts), assessed ? String(row.completed) : '—',
+            assessed ? String(row.incomplete) : '—', rate(row.completed, assessed),
+            String(row.registered), String(row.missedRegistration)];
         })
       ),
+      !!rows.length && h('p', { class: 'text-sm text-muted' },
+        'Tỷ lệ mục đạt tính trên những mục có kết quả đạt hoặc chưa đạt trong phiếu mới nhất của từng ca.'),
     );
   }
   async function loadReport() {
     const request = ++requestNumber;
     const range = monthRange(month.value);
     report = null;
+    const open = responses.firstElementChild?.open;
+    responses.replaceChildren(...(range ? [checklistResponsesView(api, range, open)] : []));
     if (!range) {
       output.textContent = 'Hãy chọn tháng cần xem.';
       return;
@@ -137,10 +148,14 @@ export function mountWorkforce(api) {
     renderReport();
   }, () => { staffList.textContent = 'Chưa tải được danh sách nhân viên.'; });
   const stopConnection = api.watchChecklistConnection(settings => {
-    checklistStart = settings?.activatedAt;
-    connection.textContent = Number.isFinite(checklistStart)
-      ? 'Theo dõi checklist từ ' + fmtDateTime(checklistStart) + ' · giờ Việt Nam.'
-      : 'Google Form chưa gửi dữ liệu vào hệ thống.';
+    checklistStart = settings?.matchingEnabled === false ? null : settings?.matchingSince ?? settings?.activatedAt;
+    if (Number.isFinite(checklistStart)) {
+      connection.textContent = 'Theo dõi checklist từ ' + fmtDateTime(checklistStart) + ' · giờ Việt Nam.';
+    } else {
+      connection.textContent = settings?.matchingEnabled === false
+        ? 'Đang nhận câu trả lời. Cần xác định câu hỏi nhân viên, ngày và ca để tính hiệu suất từng người.'
+        : 'Google Form chưa gửi dữ liệu vào hệ thống.';
+    }
     renderReport();
   }, () => { connection.textContent = 'Chưa đọc được trạng thái kết nối Google Form.'; });
   loadReport();

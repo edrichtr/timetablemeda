@@ -3,7 +3,7 @@ import {
   inMemoryPersistence, updateCurrentUser,
   onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut,
   updatePassword, verifyBeforeUpdateEmail, reauthenticateWithCredential, EmailAuthProvider,
-  getFirestore, doc, collection, query, where, getDocs, getDocFromServer, deleteDoc,
+  getFirestore, doc, collection, query, where, orderBy, limit, startAfter, getDocs, getDocsFromServer, getDocFromServer, deleteDoc,
   onSnapshot, runTransaction, serverTimestamp, changeCycle, registrationSettings,
   connectAuthEmulator, connectFirestoreEmulator,
 } from './vendor/firebase.js';
@@ -48,6 +48,8 @@ const byWeek = week => query(collection(db, 'meda_regs'), where('week', '==', we
 const publicationDoc = week => doc(db, 'meda_publications', week);
 const staffDoc = code => doc(db, 'meda_staff', code);
 const byWeeks = (name, start, end) => query(collection(db, name), where('week', '>=', start), where('week', '<', end));
+const vietnamMidnight = date => Date.parse(date + 'T00:00:00+07:00');
+const responsesPerPage = 20;
 const registrations = snap => snap.docs.map(d => cleanRegistration({ ...d.data(), id: d.id }));
 function listen(ref, next, error) {
   return onSnapshot(ref, { includeMetadataChanges: true }, snap => {
@@ -119,6 +121,17 @@ export default {
   }),
   watchChecklistConnection: (next, error) => listen(doc(db, 'meda_operations', 'checklist'),
     snapshot => next(snapshot.data() || null), error),
+  checklistForm: async () => (await getDocFromServer(stateDoc('checklistForm'))).data(),
+  async checklistResponses({ firstDay, nextMonth }, cursor) {
+    const filters = [where('submittedAt', '>=', vietnamMidnight(firstDay)),
+      where('submittedAt', '<', vietnamMidnight(nextMonth)), orderBy('submittedAt', 'desc'), limit(responsesPerPage)];
+    if (cursor) filters.push(startAfter(cursor));
+    const snapshot = await getDocsFromServer(query(collection(db, 'meda_checklist_submissions'), ...filters));
+    return {
+      responses: snapshot.docs.map(row => row.data()),
+      next: snapshot.size === responsesPerPage ? snapshot.docs[responsesPerPage - 1] : null,
+    };
+  },
   async performance({ firstWeek, firstDay, nextMonth }) {
     const [checklists, registrations] = await Promise.all([
       getDocs(byWeeks('meda_checklist_weeks', firstWeek, nextMonth)),

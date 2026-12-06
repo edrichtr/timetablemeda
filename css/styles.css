@@ -150,6 +150,21 @@
 .workforce-table td { white-space: nowrap; }
 .workforce-table td:first-child { text-align: left; }
 
+#checklist-fallback, .checklist-responses { margin-top: 1rem; }
+.checklist-responses summary, #checklist-fallback summary { cursor: pointer; }
+.checklist-responses > summary { font-weight: 600; }
+.checklist-response {
+  margin-block: 0.6rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.checklist-response summary { font-weight: 500; }
+.checklist-answers dt { font-weight: 600; }
+.checklist-answers dd { margin: 0 0 0.65rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.checklist-answers dd dl { margin: 0.35rem 0 0.5rem 0.85rem; }
+.checklist-answers dd dl dt { font-weight: 500; }
+
 html {
   scroll-padding-top: env(safe-area-inset-top, 0px);
   -webkit-text-size-adjust: 100%;

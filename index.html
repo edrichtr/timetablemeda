@@ -26,9 +26,13 @@
   </nav>
   <section class="card" id="checklist" aria-labelledby="checklist-title" hidden>
     <div class="card-header"><h2 id="checklist-title">Checklist cuối ca</h2></div>
-    <p class="text-secondary">Điền checklist cho ca của bạn. Nếu Google yêu cầu đăng nhập, hãy mở form trong tab mới.</p>
-    <a class="btn btn-outline btn-sm" id="checklist-external" target="_blank" rel="noopener noreferrer">Mở Google Form</a>
-    <iframe class="checklist-frame" id="checklist-frame" title="Google Form checklist cuối ca" loading="lazy"></iframe>
+    <p id="checklist-status" role="status">Đang tải checklist…</p>
+    <iframe class="checklist-frame" id="checklist-frame" title="Google Form checklist cuối ca" loading="lazy" hidden></iframe>
+    <details id="checklist-fallback" hidden>
+      <summary>Không thấy biểu mẫu?</summary>
+      <p class="text-secondary">Nếu Google yêu cầu đăng nhập, dùng tài khoản đã được cấp quyền trả lời.</p>
+      <a class="btn btn-outline btn-sm" id="checklist-external" target="_blank" rel="noopener noreferrer">Mở biểu mẫu trong tab mới</a>
+    </details>
   </section>
   <div id="banner" role="alert"></div>
   <p id="loading" role="status">Đang tải…</p>

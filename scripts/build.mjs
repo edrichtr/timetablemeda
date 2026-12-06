@@ -16,7 +16,8 @@ await bundle('firebase', `
   export { initializeAuth, browserLocalPersistence, browserSessionPersistence, onAuthStateChanged,
     inMemoryPersistence, updateCurrentUser, signInAnonymously, signInWithEmailAndPassword, signOut, updatePassword,
     verifyBeforeUpdateEmail, reauthenticateWithCredential, EmailAuthProvider, connectAuthEmulator } from 'firebase/auth';
-  export { getFirestore, doc, collection, query, where, getDocs, getDocFromServer, setDoc, onSnapshot,
+  export { getFirestore, doc, collection, query, where, orderBy, limit, startAfter, getDocs, getDocsFromServer,
+    getDocFromServer, setDoc, onSnapshot,
     deleteDoc, runTransaction, serverTimestamp, connectFirestoreEmulator } from 'firebase/firestore';
   export { changeCycle, activeMonday, defaultSettings, registrationSettings } from './functions/cycle.js';
 `);
