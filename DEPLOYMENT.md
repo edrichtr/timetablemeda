@@ -9,46 +9,49 @@ For the separate local data on this Windows machine, run **scripts/start-local.c
 1. In Firebase Console, select **lichlammeda → Authentication → Sign-in method** and enable **Anonymous** for employees and **Email/Password** for managers. Under **Users**, create or reuse an individual email account for each manager. Under **Settings → Authorized domains**, include the site's actual hostname and 127.0.0.1 if using Live Server locally.
 2. For each manager create **meda_roles/{Firebase Auth UID}** with the string field **role** set to **admin**. Employees open **index.html** directly. Firebase assigns a browser-local anonymous UID that owns their weekly entry. Anyone with the employee link can register and see the current published schedule. Names and selected shifts save automatically. Pending edits are kept in that browser until Firestore confirms them. On a shared device, **Người tiếp theo** finishes the current entry and opens a fresh anonymous session for the next employee. Earlier entries stay on the manager roster. Clearing site data or switching devices starts a new identity.
 3. Managers open **index.html?view=admin** and sign in. Their email session uses per-tab storage and a separate Firebase app. Existing manager accounts and roles carry over. Historical records and current registrations keep their original owners. For existing employee-account entries, managers can see them in the roster. An anonymous session cannot reclaim an entry by entering someone else's name. The rules still support existing authenticated employee tabs and their operator-assigned legacy registration IDs during rollout.
-4. Use Node.js 22, a project operator account with Firebase deploy permissions, and the Blaze plan for scheduled Functions. Enable the Cloud Scheduler API for the project. Firebase CLI authentication and Application Default Credentials for the preparation script are separate. For a local operator account with Google Cloud CLI installed, run the commands below from the project root.
+4. Use Node.js 22 and a Firebase project operator account. The production release uses Firebase Spark for Auth and Firestore, GitHub Pages for the site, and Google Apps Script for the form and background jobs. [Firestore free quotas](https://firebase.google.com/docs/firestore/quotas#free_quota)
 
 ```powershell
 npm ci
-npm --prefix functions ci
 npm run build
 npx firebase login
-gcloud auth application-default login
-gcloud auth application-default set-quota-project lichlammeda
 ```
 
 ## Apply the release
 
 The manager sign-in form accepts the username **admin** and existing manager email addresses. **ADMIN_LOGIN_EMAIL** in **js/constants.js** selects the Firebase account for **admin**. The local demo uses **admin@meda.test**. For production, set this constant to the intended manager's Firebase Auth email before deploying Hosting, and set the password on that same Firebase account. Its UID must have the existing **admin** role. Update the mapping if the account email changes.
 
-The GitHub Pages site and Live Server both use Firestore transactions for manager actions, including opening a week, locking registrations, archiving, and publishing. These actions work on the Spark plan. Deploy the Auth providers and database rules, provision the manager role, and prepare existing data before publishing the frontend.
+The GitHub Pages site and Live Server both use Firestore transactions for manager actions, including opening a week, locking registrations, archiving, and publishing. Deploy the Firestore rules and provision manager roles before publishing the frontend. Enable the two sign-in providers through Firebase Console when setting up a new project.
 
 ```powershell
-npx firebase deploy --project lichlammeda --only "auth,firestore:rules"
-node functions/prepare.cjs lichlammeda
+npm run deploy -- --project lichlammeda
 ```
 
-The preparation script adds the numeric deadline used by Firestore Rules to the current configuration. It also archives a publication left behind by the old week picker if that publication belongs to another week. If there is no configuration it initializes the current Vietnam registration cycle. It can be rerun. Registration and archive queries use the standard single-field index on **meda_regs.week** and collection reads on **meda_archive**. In a project with custom index exemptions, enable ascending collection-scope indexing for **meda_regs.week**. No composite index is required.
+The next registration window is prepared in Firestore. Firestore evaluates the planned opening at **Saturday 00:00** and the cutoff at **Sunday 23:50**, Vietnam time, using server time. Apps Script archives the outgoing week and plans the next window. The existing deadline applies to the current cycle during migration. Managers can set an explicit override. No composite index is required. Keep the standard single-field indexes on **meda_regs.week**, **meda_regs.ts**, **meda_regs.updatedAt**, and the due-time fields used by the worker.
 
-To run the Saturday rollover while the site is closed, deploy the scheduled function on a billing-enabled project with `npx firebase deploy --project lichlammeda --only functions:weeklyReset`. Confirm the job is enabled with cron **0 0 * * 6** and timezone **Asia/Ho_Chi_Minh** in Cloud Scheduler. On Spark, managers can advance the week from the website. Both paths archive the outgoing config and published cells. Registrations stay under their original week and become read-only.
+## Connect the Google Form and Zalo Bot
 
-The default cutoff is Friday at 18:00 Vietnam time in the work week. The previous capacity carries forward. A manager can lock early, reopen an expired deadline, edit the cutoff, or advance to a later Monday. A changed cutoff resumes deadline-based behavior. Advancing manually uses the same archive transaction as the scheduled job.
+1. In the website’s **Nhân viên** page, add the roster with unique codes and mark the staff expected to register each week as active. Give staff their codes. A registration without a code is matched only if its name identifies one employee.
+2. Create a **private standalone project** in [Google Apps Script](https://script.google.com/home) under a Google account with edit access to the checklist Form and Firestore data access in lichlammeda, such as **Cloud Datastore User**. Paste **scripts/google-form-checklist.gs** into `Code.gs`. In **Project Settings**, show the `appsscript.json` manifest and replace its contents with **scripts/appsscript.json**. The worker uses the owner's Google authorization for Firestore REST. [Firestore REST authentication](https://firebase.google.com/docs/firestore/use-rest-api#authentication_and_authorization)
+3. Under **Project Settings → Script properties**, set **MEDA_FORM_ID** to the ID between `/forms/d/` and `/edit` in the owner's Form link. Set **ZALO_BOT_TOKEN** and **ZALO_ADMIN_CHAT_ID**. The admin can message the bot to obtain `message.chat.id` from `getUpdates` when the bot has no webhook, or use the ID from the bot's existing incoming-message handler. The queue persists while the Zalo settings are missing. [Zalo Bot setup](https://docs.zaloplatforms.com/docs/BOT/create_bot)
+4. Make employee, work date, and shift questions required in the Form. The script recognizes labels including **Mã nhân viên**, **Tên nhân viên**, **Ngày làm**, and **Ca làm**. Run `medaListQuestions` to see question IDs if the labels differ or are ambiguous, and set **EMPLOYEE_ITEM_ID**, **DATE_ITEM_ID**, and **SHIFT_ITEM_ID** to those IDs. Use a date with year and shift labels from the site or `C`, `T1`, and `T2`. Only for month-first localized dates, set **CHECKLIST_DATE_ORDER** to `MDY`.
+5. Run `medaInstall` once and authorize the Google access prompt. Check the two installed triggers, `medaOnChecklistSubmit` and `medaScheduledWork`. The first attempts to deliver each new response immediately. The clock checks every five minutes during normal operation and more frequently near shift end and the registration boundaries. It replays temporary failures by Google Forms response ID. [Apps Script triggers](https://developers.google.com/apps-script/guides/triggers/installable)
+6. Publish a schedule on the website. Submit one Form response for an assigned shift to check the admin’s Zalo chat and the employee’s row in **Hiệu suất**. Allow repeat responses in the Form so employees can submit a checklist for each shift.
+
+Each assigned shift is measured from the end time shown on the published schedule (16:00, 20:00 or 22:00). Tracking starts with shifts that begin after the Form is connected. The check for missing checklists allows one minute for in-flight submissions. An answer after the scheduled end counts as late using Google's original submission time. A late submission updates the monthly counts and sends its answers to Zalo. Unmatched responses still reach the admin. Delivery timing depends on Apps Script and Zalo, while Firestore enforces the registration window independently of trigger timing. [Apps Script quotas](https://developers.google.com/apps-script/guides/services/quotas)
+
+Zalo receives saved registration choices after a short pause in edits, the draft schedule and missing registrations at the cutoff, and each newly published schedule. The **Hiệu suất** table counts checklist results by the date worked and weekly registration results by the Monday starting that week. It shows the on-time checklist rate and the counts of on-time, missing, and late activity.
 
 ## Verify locally
 
-Use Java 21 or newer for the Firestore emulator and a local Google Chrome installation for the headless browser test. The test project **demo-meda** uses disposable data and local authentication. To use Microsoft Edge, set **CHROME_CHANNEL** to **msedge**.
+Use Java 21 or newer for the Firestore emulator and a local Google Chrome installation for the headless browser test. Install the test fixtures with `npm --prefix functions ci`. The test project **demo-meda** uses disposable data and local authentication. To use Microsoft Edge, set **CHROME_CHANNEL** to **msedge**.
 
 ```powershell
 npm test
 npm run test:integration
 ```
 
-The integration test signs in through the site, downloads the current and historical PDFs to **test-results**, extracts and checks their Unicode text and page bounds, and sends duplicate scheduling events to the emulated background handler. The Firebase console's Cloud Scheduler execution history is the place to confirm a real production invocation.
-
-[Firebase scheduled functions](https://firebase.google.com/docs/functions/schedule-functions) · [Firestore role conditions](https://firebase.google.com/docs/firestore/security/rules-conditions)
+The integration test signs in through the site, checks the employee actions and staff access, downloads the current and historical PDFs to **test-results**, and exercises Firestore REST, the planned registration window, checklist recovery, and the monthly report. Zalo delivery is simulated in this test. Check **Executions** in Apps Script for live runs.
 
 ## Files changed in this release
 
@@ -57,5 +60,6 @@ The integration test signs in through the site, downloads the current and histor
 | Site and legacy entry point | `index.html`, `medatime.html`, `css/styles.css` |
 | Application | `js/app.js`, `js/constants.js`, `js/firebase-service.js`, `js/pdf-export.js`, `js/scheduler.js`, `js/utils.js`, `js/weekly-reset.js` |
 | Browser dependencies and font | `scripts/build.mjs`, `js/vendor/firebase.js`, `js/vendor/pdf.js`, `js/vendor/DejaVuSans.ttf`, `js/vendor/DejaVu-LICENSE.txt` |
-| Database, hosting and backend | `firebase.json`, `firestore.rules`, `functions/index.js`, `functions/cycle.js`, `functions/prepare.cjs`, `functions/package.json`, `functions/package-lock.json` |
+| Database and worker | `firebase.json`, `firestore.rules`, `functions/cycle.js`, `functions/workforce.js`, `functions/checklist.js`, `functions/zalo.js` |
+| Apps Script | `scripts/google-form-checklist.gs`, `scripts/appsscript.json`, `scripts/apps-script-entry.cjs`, `scripts/firestore-rest.cjs`, `scripts/spark-operations.cjs` |
 | Project and verification | `package.json`, `package-lock.json`, `.gitignore`, `tests/calendar.test.js`, `tests/integration.mjs`, `DEPLOYMENT.md` |

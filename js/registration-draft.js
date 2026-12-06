@@ -1,3 +1,5 @@
+import { EMPLOYEE_CODE } from './vendor/scheduling.js';
+
 // A registration belongs to one employee session in one week. Keep the latest
 // edits across reloads until Firestore acknowledges that exact revision.
 export class RegistrationDraft {
@@ -10,6 +12,7 @@ export class RegistrationDraft {
     this.isOpen = isOpen;
     this.notify = notify;
     this.name = '';
+    this.employeeCode = '';
     this.slots = {};
     this.revision = 0;
     this.confirmed = null;
@@ -21,13 +24,19 @@ export class RegistrationDraft {
       const cached = JSON.parse(localStorage.getItem(this.key));
       if (typeof cached?.name === 'string' && cached.slots && typeof cached.slots === 'object') {
         this.name = cached.name;
+        this.employeeCode = cached.employeeCode || '';
         this.slots = cached.slots;
         this.dirty = true;
       }
     } catch { /* Storage can be unavailable in private browsing. */ }
   }
 
-  get valid() { return Boolean(this.name.trim() && Object.keys(this.slots).length); }
+  get validCode() {
+    const code = this.employeeCode.trim().toUpperCase();
+    return !code || EMPLOYEE_CODE.test(code);
+  }
+
+  get valid() { return Boolean(this.name.trim() && this.validCode && Object.keys(this.slots).length); }
 
   receive(record) {
     if (this.closed) return;
@@ -36,19 +45,21 @@ export class RegistrationDraft {
     this.confirmed = record;
     if (!this.dirty && !this.pending) {
       this.name = record?.name || '';
+      this.employeeCode = record?.employeeCode || '';
       this.slots = { ...record?.slots };
     }
     if (initial && this.dirty) this.schedule();
     this.notify();
   }
 
-  edit(name, slots) {
+  edit(name, slots, employeeCode = this.employeeCode) {
     this.name = name;
     this.slots = slots;
+    this.employeeCode = employeeCode;
     this.revision++;
     this.dirty = true;
     this.error = '';
-    try { localStorage.setItem(this.key, JSON.stringify({ name, slots })); } catch {}
+    try { localStorage.setItem(this.key, JSON.stringify({ name, slots, employeeCode })); } catch {}
     this.schedule();
     this.notify();
   }
@@ -77,7 +88,9 @@ export class RegistrationDraft {
       const revision = this.revision;
       const record = { id: this.id, owner: this.owner, week: this.week,
         name: this.name.trim(), slots: { ...this.slots } };
-      const cached = JSON.stringify({ name: this.name, slots: this.slots });
+      const employeeCode = this.employeeCode.trim().toUpperCase();
+      if (employeeCode) record.employeeCode = employeeCode;
+      const cached = JSON.stringify({ name: this.name, slots: this.slots, employeeCode: this.employeeCode });
       this.error = '';
       try {
         await this.save(record);

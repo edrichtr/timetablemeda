@@ -2,15 +2,7 @@
  * Mê Đá Schedule - Constants & Configuration
  * ======================================== */
 
-/** Shift definitions: [code, label, timeRange] */
-export const SHIFTS = [
-  ['C',  'Chiều',     '14:00–16:00'],
-  ['T1', 'Ca 1 tối',  '18:00–20:00'],
-  ['T2', 'Ca 2 tối',  '20:00–22:00'],
-];
-
-/** Day names (Monday = index 0) */
-export const DAY_NAMES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+export { SHIFTS, DAY_NAMES } from './vendor/scheduling.js';
 
 /** Firebase configuration */
 export const ADMIN_LOGIN_EMAIL = 'admin@meda.test';

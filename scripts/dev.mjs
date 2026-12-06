@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 process.env.PATH = dirname(process.execPath) + delimiter + process.env.PATH;
-process.env.FUNCTIONS_DISCOVERY_TIMEOUT ??= '90';
 if (existsSync('.tools/emulators')) {
   process.env.FIREBASE_EMULATORS_PATH ??= resolve('.tools/emulators');
 }
@@ -21,7 +20,7 @@ const manifest = dir => join(dir, 'firebase-export-metadata.json');
 const latest = snapshots.filter(dir => existsSync(manifest(dir)))
   .sort((a, b) => statSync(manifest(b)).mtimeMs - statSync(manifest(a)).mtimeMs)[0];
 const target = snapshots.find(dir => dir !== latest);
-const args = ['emulators:start', '--config', resolve('firebase.json'), '--project', 'demo-meda', '--only', 'auth,firestore,functions,hosting',
+const args = ['emulators:start', '--config', resolve('firebase.json'), '--project', 'demo-meda', '--only', 'auth,firestore,hosting',
   '--export-on-exit=' + target];
 const source = latest || resolve('.tools/local-login-data');
 if (existsSync(manifest(source))) args.push('--import=' + source);

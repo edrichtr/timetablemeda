@@ -3,8 +3,8 @@ import {
   inMemoryPersistence, updateCurrentUser,
   onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut,
   updatePassword, verifyBeforeUpdateEmail, reauthenticateWithCredential, EmailAuthProvider,
-  getFirestore, doc, collection, query, where, getDocs, getDocFromServer, setDoc, deleteDoc,
-  onSnapshot, runTransaction, serverTimestamp, changeCycle,
+  getFirestore, doc, collection, query, where, getDocs, getDocFromServer, deleteDoc,
+  onSnapshot, runTransaction, serverTimestamp, changeCycle, registrationSettings,
   connectAuthEmulator, connectFirestoreEmulator,
 } from './vendor/firebase.js';
 import { ADMIN_LOGIN_EMAIL, FIREBASE_CONFIG } from './constants.js';
@@ -28,7 +28,7 @@ if (localTest) {
   connectFirestoreEmulator(db, '127.0.0.1', 8080);
 }
 
-// Use the same atomic week transition in a static client and the scheduled function.
+// Share the archival transaction with the Apps Script worker.
 const weekDatabase = {
   doc: path => doc(db, path),
   collection: name => ({ doc: () => doc(collection(db, name)) }),
@@ -45,6 +45,9 @@ const weekDatabase = {
 const stateDoc = key => doc(db, 'meda', key);
 const regDoc = id => doc(db, 'meda_regs', id);
 const byWeek = week => query(collection(db, 'meda_regs'), where('week', '==', week));
+const publicationDoc = week => doc(db, 'meda_publications', week);
+const staffDoc = code => doc(db, 'meda_staff', code);
+const byWeeks = (name, start, end) => query(collection(db, name), where('week', '>=', start), where('week', '<', end));
 const registrations = snap => snap.docs.map(d => cleanRegistration({ ...d.data(), id: d.id }));
 function listen(ref, next, error) {
   return onSnapshot(ref, { includeMetadataChanges: true }, snap => {
@@ -84,19 +87,48 @@ export default {
   watchState: (key, next, error) => listen(stateDoc(key), s => next(s.data() || null), error),
   watchRoster: (week, next, error) => listen(byWeek(week), s => next(registrations(s)), error),
   watchMine: (id, next, error) => listen(regDoc(id), s => next(s.data() || null), error),
-  currentWeek: async () => (await getDocFromServer(stateDoc('config'))).data()?.week,
+  currentWeek: async () => registrationSettings((await getDocFromServer(stateDoc('config'))).data())?.week,
   saveReg: record => runTransaction(db, async tx => {
     const ref = regDoc(record.id);
     const existing = await tx.get(ref);
-    tx.set(ref, { ...record, ts: existing.exists() ? existing.get('ts') : serverTimestamp() });
+    tx.set(ref, { ...record, ts: existing.exists() ? existing.get('ts') : serverTimestamp(),
+      updatedAt: serverTimestamp() });
   }),
   deleteReg: id => deleteDoc(regDoc(id)),
   updateWeek: data => changeCycle(weekDatabase, data),
-  setSchedule: data => setDoc(stateDoc('schedule'), data),
+  setSchedule: (data, assignments) => runTransaction(db, async tx => {
+    tx.set(stateDoc('schedule'), data);
+    tx.set(publicationDoc(data.week), { week: data.week, at: data.at, assignments });
+  }),
   clearSchedule: week => runTransaction(db, async tx => {
     const ref = stateDoc('schedule');
-    if ((await tx.get(ref)).data()?.week === week) tx.delete(ref);
+    if ((await tx.get(ref)).data()?.week === week) {
+      tx.delete(ref);
+      tx.delete(publicationDoc(week));
+    }
   }),
+  watchStaff: (next, error) => listen(collection(db, 'meda_staff'),
+    snap => next(snap.docs.map(row => ({ ...row.data(), code: row.id }))), error),
+  saveStaff: (code, name, active, adding) => runTransaction(db, async tx => {
+    const ref = staffDoc(code);
+    const record = (await tx.get(ref)).data();
+    if (adding && record) throw new Error('Mã nhân viên này đã có trong danh sách.');
+    if (!adding && !record) throw new Error('Không tìm thấy mã nhân viên.');
+    const activeSince = !record || (active && !record.active) ? serverTimestamp() : record.activeSince;
+    tx.set(ref, { name, active, activeSince });
+  }),
+  watchChecklistConnection: (next, error) => listen(doc(db, 'meda_operations', 'checklist'),
+    snapshot => next(snapshot.data() || null), error),
+  async performance({ firstWeek, firstDay, nextMonth }) {
+    const [checklists, registrations] = await Promise.all([
+      getDocs(byWeeks('meda_checklist_weeks', firstWeek, nextMonth)),
+      getDocs(byWeeks('meda_registration_weeks', firstDay, nextMonth)),
+    ]);
+    return {
+      checklists: checklists.docs.map(snapshot => snapshot.data()),
+      registrations: registrations.docs.map(snapshot => snapshot.data()),
+    };
+  },
   watchArchives: (next, error) => listen(collection(db, 'meda_archive'),
     s => next(s.docs.map(d => ({ ...d.data(), id: d.id }))), error),
   async archiveRegistrations(archive) {

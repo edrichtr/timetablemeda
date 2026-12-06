@@ -59,20 +59,7 @@ export function fmtDateTime(t) {
   return new Date(t?.toMillis?.() ?? t).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
-/**
- * Sanitize a registration record.
- * @param {Object} x
- * @returns {Object}
- */
-export function cleanRegistration(x) {
-  return {
-    id: String(x.id || ''),
-    name: String(x.name || ''),
-    week: String(x.week || ''),
-    slots: x.slots && typeof x.slots === 'object' ? x.slots : {},
-    ts: x.ts?.toMillis?.() ?? (Number(x.ts) || 0),
-  };
-}
+export { cleanRegistration } from './vendor/scheduling.js';
 
 /**
  * Shorthand to create a DOM element.

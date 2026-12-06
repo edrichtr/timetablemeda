@@ -146,6 +146,10 @@
   background: #fff;
 }
 
+.workforce-table { margin-top: 1rem; }
+.workforce-table td { white-space: nowrap; }
+.workforce-table td:first-child { text-align: left; }
+
 html {
   scroll-padding-top: env(safe-area-inset-top, 0px);
   -webkit-text-size-adjust: 100%;

@@ -1,4 +1,4 @@
-import { SHIFTS, DAY_NAMES, TIMEZONE } from './constants.js';
+import { SHIFTS, DAY_NAMES } from './constants.js';
 import { $, h, pad, ymd, fromYmd, mondayOf, fmtDayMonth, fmtDateTime, dayDate } from './utils.js';
 import api, { localTest, loopback, managerView } from './firebase-service.js';
 import { buildSchedule, resultToCells, sameCells, isLocked, weekRegistrations, isPublished } from './scheduler.js';
@@ -6,6 +6,8 @@ import { exportSchedulePDF } from './pdf-export.js';
 import { getNextResetTime } from './weekly-reset.js';
 import { toast } from './toast.js';
 import { RegistrationDraft } from './registration-draft.js';
+import { activeMonday, defaultSettings, registrationSettings } from './vendor/firebase.js';
+import { mountWorkforce } from './workforce-view.js';
 
 const state = {};
 const currentWeekRegs = () => weekRegistrations(state.registrations, state.config);
@@ -51,6 +53,10 @@ function renderStatus() {
 
 function tick() {
   if (!state.role) return;
+  if (!state.isAdmin) {
+    const active = registrationSettings(state.savedConfig);
+    if (state.config !== active) applyConfig(active);
+  }
   const locked = isLocked(state.config);
   if (locked !== state.lastLockState) {
     state.lastLockState = locked;
@@ -84,6 +90,9 @@ function paintEditor() {
   const input = $('#emp-name');
   if (!editor || !input) return;
   if (!editor.composing && input.value !== editor.name) input.value = editor.name;
+  const code = $('#emp-code');
+  if (code.value !== editor.employeeCode) code.value = editor.employeeCode;
+  code.disabled = Boolean(editor.handoff);
   input.readOnly = Boolean(editor.confirmed && !editor.editingName);
   input.disabled = Boolean(editor.handoff);
   $('#edit-name').hidden = !input.readOnly;
@@ -100,12 +109,13 @@ function paintEditor() {
   const status = $('#save-status');
   let message = 'Nhập tên và chọn ít nhất một ca.';
   if (editor.handoff) message = 'Đang mở phiếu mới…';
+  else if (!editor.validCode) message = 'Mã nhân viên chỉ gồm chữ cái không dấu, số, dấu gạch ngang hoặc gạch dưới.';
   else if (editor.error) message = editor.error;
   else if (editor.pending) message = 'Đang lưu…';
   else if (editor.valid && editor.dirty) message = 'Đang chờ lưu…';
   else if (!editor.dirty && editor.confirmed) message = '✓ Đã lưu đăng ký của ' + editor.confirmed.name + '.';
   else if (editor.confirmed) message = 'Chọn ít nhất một ca và nhập tên để lưu thay đổi.';
-  status.className = editor.error ? 'field-error' : editor.confirmed && !editor.dirty ? 'text-success' : '';
+  status.className = editor.error || !editor.validCode ? 'field-error' : editor.confirmed && !editor.dirty ? 'text-success' : '';
   if (status.textContent !== message) status.textContent = message;
 }
 
@@ -155,6 +165,10 @@ function renderForm() {
     editor.composing = false;
     editor.edit(nameInput.value, editor.slots);
   };
+  const codeInput = h('input', {
+    id: 'emp-code', class: 'input', maxlength: 24, autocomplete: 'off', autocapitalize: 'characters',
+    oninput: () => editor.edit(editor.name, editor.slots, codeInput.value),
+  });
 
   // Shift selection grid
   const grid = h('div', { class: 'shift-grid' },
@@ -200,6 +214,10 @@ function renderForm() {
         paintEditor();
         nameInput.focus();
       } }, 'Sửa tên trên phiếu này'),
+    ),
+    h('div', { class: 'form-group' },
+      h('label', { for: 'emp-code' }, 'Mã nhân viên (nếu đã được cấp)'),
+      codeInput,
     ),
     grid,
     h('div', { class: 'form-meta' },
@@ -450,7 +468,7 @@ async function publishSchedule() {
   const schedDoc = { week: state.config.week, cells, at: Date.now() };
 
   try {
-    await api.setSchedule(schedDoc);
+    await api.setSchedule(schedDoc, resultToCells(result, ({ name, employeeCode }) => ({ name, employeeCode })));
 
     renderAdminSchedule();
     renderEmployeeSchedule();
@@ -492,20 +510,15 @@ async function exportCurrentSchedule() {
   }
 }
 
-function defaultConfig() {
-  const local = fromYmd(new Intl.DateTimeFormat('sv-SE', { timeZone: TIMEZONE }).format(new Date()));
-  const m = mondayOf(local);
-  if ([0, 6].includes(local.getDay())) m.setDate(m.getDate() + 7);
-  return { week: ymd(m), deadline: dayDate(ymd(m), 4).toLocaleDateString('sv-SE') + 'T18:00:00+07:00', per: 2 };
-}
+const localDeadline = deadline => new Date(Date.parse(deadline) + 7 * 3600000).toISOString().slice(0, 16);
 
 function fillAdminForm() {
-  const c = state.config || defaultConfig();
+  const c = state.config || defaultSettings(activeMonday(new Date()));
   const aw = $('#admin-week');
   const ad = $('#admin-deadline');
   const ap = $('#admin-per');
   if (aw) aw.value = c.week;
-  if (ad) ad.value = new Date(Date.parse(c.deadline) + 7 * 3600000).toISOString().slice(0, 16);
+  if (ad) ad.value = localDeadline(c.deadline);
   if (ap) ap.value = c.per || 2;
 }
 
@@ -538,7 +551,12 @@ function buildAdminConfigUI() {
     h('div', { class: 'form-row' },
       h('div', { class: 'form-group' },
         h('label', { for: 'admin-week' }, 'Tuần bắt đầu (tự chuyển về Thứ 2)'),
-        h('input', { type: 'date', id: 'admin-week', class: 'input' }),
+        h('input', { type: 'date', id: 'admin-week', class: 'input', onchange: event => {
+          if (!event.target.value) return;
+          const week = ymd(mondayOf(fromYmd(event.target.value)));
+          const deadline = state.config?.week === week ? state.config.deadline : defaultSettings(week).deadline;
+          $('#admin-deadline').value = localDeadline(deadline);
+        } }),
       ),
       h('div', { class: 'form-group' },
         h('label', { for: 'admin-deadline' }, 'Hạn chót (giờ Việt Nam)'),
@@ -707,12 +725,22 @@ function watchWeek(week) {
 function closeDashboard() {
   dataListeners.splice(0).forEach(stop => stop());
   closeWeek();
-  Object.assign(state, { role: null, isAdmin: false, config: null, schedule: null, lastLockState: null });
+  Object.assign(state, { role: null, isAdmin: false, config: null, savedConfig: null, schedule: null, lastLockState: null });
   $('#dashboard').hidden = true;
   $('#banner').textContent = '';
-  for (const id of ['form', 'my-review', 'roster', 'emp-schedule', 'admin-config', 'admin-account', 'admin-schedule', 'admin-archives']) {
+  for (const id of ['form', 'my-review', 'roster', 'emp-schedule', 'admin-config', 'admin-account',
+    'admin-schedule', 'admin-archives', 'admin-staff', 'admin-performance']) {
     $('#' + id).replaceChildren();
   }
+}
+
+function applyConfig(config) {
+  const previous = state.config;
+  state.config = config;
+  if (previous?.week !== config?.week) watchWeek(config?.week);
+  if (state.isAdmin && (!previous || previous.week !== config?.week ||
+      previous.deadline !== config?.deadline || previous.per !== config?.per)) fillAdminForm();
+  renderAll();
 }
 
 function enter(role) {
@@ -721,12 +749,13 @@ function enter(role) {
   state.isAdmin = role === 'admin';
   $('#dashboard').hidden = false;
   $('#loading').hidden = true;
-  $('#page-subtitle').textContent = state.isAdmin ? 'Quản lý · ' + state.email : 'Nhân viên · Đăng ký ca và xem lịch đã công bố';
+  $('#page-subtitle').textContent = state.isAdmin ? 'Quản lý · ' + state.email : 'Nhân viên · Lịch tuần và checklist';
   document.querySelectorAll('[data-admin]').forEach(el => { el.hidden = !state.isAdmin; });
   document.querySelectorAll('[data-employee]').forEach(el => { el.hidden = state.isAdmin; });
   if (state.isAdmin) {
     buildAdminConfigUI();
     buildAccountUI();
+    dataListeners.push(mountWorkforce(api));
     $('#admin-archives').textContent = 'Đang tải lịch sử…';
     dataListeners.push(api.watchArchives(renderArchives, error => {
       $('#admin-archives').textContent = 'Không tải được lịch sử. Kiểm tra quyền quản trị và tải lại trang.';
@@ -734,12 +763,8 @@ function enter(role) {
     }));
   }
   dataListeners.push(api.watchState('config', config => {
-    const previous = state.config;
-    state.config = config;
-    if (previous?.week !== config?.week) watchWeek(config?.week);
-    if (state.isAdmin && (!previous || previous.week !== config?.week ||
-        previous.deadline !== config?.deadline || previous.per !== config?.per)) fillAdminForm();
-    renderAll();
+    state.savedConfig = config;
+    applyConfig(state.isAdmin ? config : registrationSettings(config));
     tick();
   }, showError));
   let receivedSchedule = false;

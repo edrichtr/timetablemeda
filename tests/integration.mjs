@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -13,6 +14,7 @@ const { initializeApp: adminApp } = require('firebase-admin/app');
 const { getFirestore: database } = require('firebase-admin/firestore');
 const { getAuth: accounts } = require('firebase-admin/auth');
 const { changeCycle, activeMonday } = require('./cycle.js');
+const { createFirestore } = require('../scripts/firestore-rest.cjs');
 const projectId = process.env.GCLOUD_PROJECT || 'demo-meda';
 assert.match(projectId, /^demo-/, 'Use a disposable demo project');
 for (const key of ['FIRESTORE_EMULATOR_HOST', 'FIREBASE_AUTH_EMULATOR_HOST']) {
@@ -20,6 +22,15 @@ for (const key of ['FIRESTORE_EMULATOR_HOST', 'FIREBASE_AUTH_EMULATOR_HOST']) {
 }
 const server = adminApp({ projectId }, 'fixtures');
 const db = database(server);
+const restDb = createFirestore({ projectId, newId: randomUUID, async request(path, body) {
+  const response = await fetch('http://' + process.env.FIRESTORE_EMULATOR_HOST + '/v1/' + path, {
+    method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (response.ok) return result;
+  throw Object.assign(new Error(JSON.stringify(result)), { code: result.error?.status });
+} });
 const site = process.env.MEDA_TEST_SITE || 'http://127.0.0.1:5000';
 const week = activeMonday(new Date());
 const offsetDay = days => new Date(Date.parse(week) + days * 86400000).toISOString().slice(0, 10);
@@ -69,6 +80,10 @@ assert.equal((await getDoc(doc(staff, 'meda/config'))).get('week'), week);
 await denied(getDoc(doc(staff, 'meda_roles/' + staffUid)));
 await denied(getDocs(collection(staff, 'meda_archive')));
 await denied(getDocs(collection(staff, 'meda_regs')));
+for (const name of ['meda_staff', 'meda_checklist_weeks', 'meda_registration_weeks', 'meda_publications']) {
+  await denied(getDocs(collection(staff, name)));
+}
+await denied(getDoc(doc(staff, 'meda_operations/checklist')));
 await denied(getDoc(doc(guest, 'meda/config')));
 await denied(getDoc(doc(unknown, 'meda/config')));
 await denied(setDoc(doc(staff, 'meda_roles/' + staffUid), { role: 'admin' }));
@@ -99,7 +114,10 @@ async function openView(role, width, context) {
     await page.locator('#admin-week').waitFor();
     assert.equal(await page.locator('#registration').isVisible(), false);
   } else {
-    await page.locator('#emp-name').waitFor();
+    await page.locator('#emp-name').waitFor().catch(async error => {
+      throw new Error('Employee page did not show the registration form.\n' +
+        (await page.locator('main').innerText()) + '\n' + issues.join('\n'), { cause: error });
+    });
     assert.equal(await page.locator('#login-view').isVisible(), false);
   }
   return page;
@@ -147,8 +165,23 @@ try {
   assert.equal(await separateTab.locator('#management').isVisible(), false);
   await separateTab.close();
   assert.equal(await emp.locator('#history').isVisible(), false);
+  assert.equal(await emp.locator('#performance').isVisible(), false);
   assert.ok(await emp.locator('img.header-logo').evaluate(img => img.complete && img.naturalWidth === 960));
+  await emp.route('https://docs.google.com/forms/**', route =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>Checklist giả lập</h1>' }));
+  await emp.locator('#employee-actions a[href="#checklist"]').click();
+  await emp.frameLocator('#checklist-frame').getByText('Checklist giả lập').waitFor();
+  assert.equal(await emp.locator('#checklist-external').getAttribute('href'), 'https://forms.gle/bcHCH4hJnaB5nGZ36');
+  await emp.locator('#employee-actions a[href="#registration"]').click();
+  assert.equal(await emp.locator('#checklist').isVisible(), false);
+  for (const [code, name] of [['NV01', fullName], ['NV02', nextName]]) {
+    await manager.locator('#staff-code').fill(code);
+    await manager.locator('#staff-name').fill(name);
+    await manager.locator('#admin-staff button[type=submit]').click();
+    await textAppears(manager, '#admin-staff table', code);
+  }
   await emp.locator('#emp-name').fill(fullName);
+  await emp.locator('#emp-code').fill('nv01');
   await emp.locator('[data-k="0C"]').click();
   await emp.locator('[data-k="6T2"]').click();
   await textAppears(emp, '#selected-count', '2 ca');
@@ -168,9 +201,13 @@ try {
   }));
   const submitted = (await db.collection('meda_regs').where('name', '==', fullName).get()).docs[0];
   assert.notEqual(submitted.get('owner'), staffUid);
+  assert.equal(submitted.get('employeeCode'), 'NV01');
   await denied(getDoc(doc(staff, 'meda_regs/' + submitted.id)));
   await manager.locator('#admin-schedule .btn-primary').click();
   await textAppears(emp, '#emp-schedule', fullName);
+  assert.ok((await db.doc('meda_publications/' + week).get()).get('assignments.0C')
+    .some(assignment => assignment.name === fullName && assignment.employeeCode === 'NV01'));
+  await denied(getDoc(doc(staff, 'meda_publications/' + week)));
   await manager.setViewportSize({ width: 360, height: 740 });
   assert.ok(await manager.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(await emp.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -205,6 +242,7 @@ try {
   await emp.locator('#next-employee').click(); // Must flush the first person's last edit.
   await emp.waitForFunction(() => document.querySelector('#emp-name')?.value === '' &&
     !document.querySelector('#emp-name').disabled);
+  assert.equal(await emp.locator('#emp-code').inputValue(), '');
   assert.equal(await emp.locator('.chip[aria-pressed="true"]').count(), 0);
   await emp.locator('#emp-name').fill(nextName);
   await emp.locator('[data-k="3T2"]').click();
@@ -224,6 +262,7 @@ try {
   console.log('PASS two employees registered on one device, pending edit survived refresh and handoff, both records preserved');
   await manager.locator('#admin-schedule .btn-outline').click();
   await textAppears(emp, '#emp-schedule', 'chưa được');
+  assert.equal((await db.doc('meda_publications/' + week).get()).exists, false);
   await manager.locator('#lock-toggle').click();
   await manager.locator('#admin-schedule .btn-primary').click();
   await textAppears(emp, '#emp-schedule', fullName);
@@ -235,10 +274,8 @@ try {
   await emp.close();
   await manager.context().close();
 
-  // Cloud Scheduler itself has no emulator. Invoke the exported Gen 2 handler
-  // with the same event it receives in production and the real emulated database.
-  const { weeklyReset } = require('./index.js');
-  const trigger = () => weeklyReset.run({ scheduleTime: saturday, jobName: 'weeklyReset' });
+  // The Apps Script worker uses the same archival transaction over Firestore REST.
+  const trigger = () => changeCycle(restDb, { instant: saturday });
   await Promise.all([trigger(), trigger()]);
   const newConfig = (await db.doc('meda/config').get()).data();
   assert.equal(newConfig.week, nextWeek);
@@ -247,6 +284,7 @@ try {
   assert.equal((await db.collection('meda_regs').where('week', '==', nextWeek).get()).size, 0);
   assert.equal((await db.collection('meda_regs').where('week', '==', week).get()).size, 3);
   assert.equal((await db.doc('meda/schedule').get()).exists, false);
+  assert.ok((await db.doc('meda_publications/' + week).get()).exists);
   assert.deepEqual((await db.doc('meda_archive/' + oldWeek).get()).data(), archive);
   assert.equal((await db.collection('meda_archive').get()).size, 2);
   assert.ok((await db.doc('meda_archive/' + week).get()).get('schedule').cells['0C'].includes(fullName));
@@ -287,7 +325,6 @@ try {
   await adminAfter.locator('#login-pass').fill('Updated-local-pass1');
   await adminAfter.locator('#login-btn').click();
   await adminAfter.locator('#admin-week').waitFor();
-  await adminAfter.context().close();
   await empAfter.context().close();
   // A stale publication left by the old week picker also survives cutover.
   const oldPublication = { week: oldWeek, cells: { '6C': ['Lê Ánh'] }, at: 4 };
@@ -297,10 +334,105 @@ try {
   assert.equal((await db.doc('meda/schedule').get()).exists, false);
   const preserved = await db.collection('meda_archive').get();
   assert.equal(preserved.docs.filter(d => d.get('schedule.at') === 4).length, 1);
+  await checkOperations(adminAfter);
+  await checkPlannedWindow();
+  await adminAfter.context().close();
   assert.deepEqual(issues, [], 'Unexpected browser errors');
   console.log('PASS deadline override, unpublish, logout, background Saturday reset, concurrent replay, preserved history and next-week registration. No browser errors.');
 } finally {
   await browser.close();
   await Promise.all(clients.map(app => deleteApp(app)));
   await db.terminate();
+}
+
+async function checkOperations(manager) {
+  const { syncPublication, reviewMissingChecklists, reviewRegistrationDeadline, queueRegistration } = require('./workforce.js');
+  const { activateChecklist, recordSubmission } = require('./checklist.js');
+  const { pollRegistrations } = require('../scripts/spark-operations.cjs');
+  const { messageRef, queueEntry, deliverMessage } = require('./zalo.js');
+  const formId = 'demo-checklist-form';
+  const fixtureWeek = '2025-12-29';
+  const activatedAt = Date.parse('2025-12-28T08:00:00+07:00');
+  const endsAt = Date.parse(fixtureWeek + 'T16:00:00+07:00');
+  assert.equal(await activateChecklist(restDb, formId, activatedAt), activatedAt);
+  await db.doc('meda_archive/' + fixtureWeek).set({
+    config: { week: fixtureWeek },
+    schedule: { week: fixtureWeek, cells: { '0C': [fullName, nextName] }, at: activatedAt },
+  });
+  await syncPublication(restDb, fixtureWeek, endsAt, true);
+  const send = body => recordSubmission(restDb, body, Date.now());
+  const form = { type: 'submission', formId, responseId: 'checklist-1', employee: 'NV01',
+    date: fixtureWeek, shift: 'Chiều', submittedAt: endsAt,
+    answers: [{ label: 'Vệ sinh', value: 'Đã vệ sinh máy pha.' }, { label: 'Bàn giao', value: 'Đã chốt sổ.' }] };
+  assert.deepEqual((await Promise.all([send(form), send(form)])).sort(), ['accepted', 'duplicate']);
+  await reviewMissingChecklists(restDb, endsAt + 60000);
+  await reviewMissingChecklists(restDb, endsAt + 60000);
+  const readQueue = async () => (await db.collection('meda_zalo_queue').get()).docs.map(doc => doc.get('parts').join('\n'));
+  const missing = (await readQueue()).filter(message => message.includes('Thiếu checklist cuối ca'));
+  assert.equal(missing.length, 1);
+  assert.match(missing[0], /NV02/);
+  assert.doesNotMatch(missing[0], /NV01/);
+  assert.equal(await send({ ...form, responseId: 'checklist-2', employee: 'NV02', submittedAt: endsAt + 90000 }), 'accepted');
+  const messages = await readQueue();
+  assert.equal(messages.filter(message => message.startsWith('Checklist đúng hạn')).length, 1);
+  assert.ok(messages.some(message => message.includes('Checklist nộp muộn') && message.includes('Đã chốt sổ.')));
+
+  const deadline = Date.now();
+  await db.doc('meda/config').set({ week: fixtureWeek, per: 2, deadlineMs: deadline, deadline: new Date(deadline).toISOString() });
+  await db.doc('meda_operations/registration').set({ activatedAt });
+  const registration = db.doc('meda_regs/operations-test');
+  await registration.set({ name: fullName, employeeCode: 'NV01', week: fixtureWeek, ts: deadline - 1, slots: { '0C': true } });
+  await Promise.all([reviewRegistrationDeadline(restDb, deadline), reviewRegistrationDeadline(restDb, deadline)]);
+  const result = (await db.doc('meda_registration_weeks/' + fixtureWeek).get()).get('employees');
+  assert.deepEqual(result.map(person => [person.code, person.registered]), [['NV01', true], ['NV02', false]]);
+  const closure = (await readQueue()).filter(message => message.includes('Lịch dự kiến sau khi chốt đăng ký'));
+  assert.equal(closure.length, 1);
+  assert.ok(closure[0].includes('Chưa đăng ký đúng hạn: ' + nextName + ' (NV02)'));
+  await queueRegistration(restDb, registration.id);
+  await registration.update({ slots: { '0C': true, '5T1': true }, updatedAt: new Date() });
+  await pollRegistrations(restDb, deadline, deadline, Date.now());
+  const queuedRegistration = (await messageRef(db, 'registration', registration.id).get()).get('parts').join('\n');
+  assert.match(queuedRegistration, /Thứ 7 2026-01-03: Ca 1 tối/);
+  await manager.locator('#performance-month').fill('2025-12');
+  await manager.locator('#admin-performance button').click();
+  await textAppears(manager, '#admin-performance tr', '100%');
+  const second = manager.locator('#admin-performance tbody tr').filter({ hasText: 'NV02' });
+  assert.deepEqual((await second.locator('td').allTextContents()).slice(0, 4), ['1', '0', '1', '0']);
+
+  const outgoing = messageRef(db, 'retry-test');
+  const text = 'Bàn giao '.repeat(260);
+  await outgoing.set(queueEntry(text, deadline));
+  const delivered = [];
+  await assert.rejects(deliverMessage(restDb, restDb.doc(outgoing.path), async message => {
+    if (delivered.length) throw new Error('fake Zalo timeout');
+    delivered.push(message);
+  }), /fake Zalo timeout/);
+  const pending = (await outgoing.get()).data();
+  assert.equal(pending.nextPart, 1);
+  await deliverMessage(restDb, restDb.doc(outgoing.path), async message => { delivered.push(message); }, pending.nextAttemptAt);
+  assert.equal(delivered.length, pending.parts.length);
+  assert.ok((await outgoing.get()).get('sentAt'));
+  console.log('PASS Google Form selection, private staff records, duplicate/late/missing checklist, weekly Zalo summary, monthly report and Zalo retry.');
+}
+
+async function checkPlannedWindow() {
+  const plannedWeek = '2080-01-08';
+  const currentWeek = '2080-01-01';
+  const now = Date.now();
+  const current = { week: currentWeek, per: 3, deadlineMs: now + 60000, deadline: new Date(now + 60000).toISOString() };
+  const nextCycle = { ...current, week: plannedWeek, opensAtMs: now + 60000 };
+  const config = db.doc('meda/config');
+  await config.set({ ...current, nextCycle });
+  const draft = week => ({ id: week + '_' + staffUid, week, owner: staffUid,
+    name: 'Kiểm tra ngày chốt', slots: { '0C': true }, ts: serverTimestamp(), updatedAt: serverTimestamp() });
+  const planned = draft(plannedWeek);
+  const plannedRef = doc(staff, 'meda_regs/' + planned.id);
+  await denied(setDoc(plannedRef, planned));
+  await config.update({ nextCycle: { ...nextCycle, opensAtMs: now - 1 } });
+  assert.equal((await config.get()).get('week'), currentWeek);
+  await denied(setDoc(doc(staff, 'meda_regs/' + draft(currentWeek).id), draft(currentWeek)));
+  await setDoc(plannedRef, planned);
+  await config.update({ nextCycle: { ...nextCycle, opensAtMs: now - 1, deadlineMs: now - 1 } });
+  await denied(updateDoc(plannedRef, { slots: { '1T1': true }, updatedAt: serverTimestamp() }));
+  console.log('PASS Firestore opens and closes the preplanned week using server time before archival.');
 }

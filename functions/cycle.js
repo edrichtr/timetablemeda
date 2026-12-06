@@ -1,5 +1,4 @@
-// Vietnam uses UTC+07:00 throughout the year. Use the scheduler event's instant
-// so a retry after midnight or on another host always targets the same cycle.
+// Vietnam uses UTC+07:00 throughout the year.
 const DAY = 86400000;
 const OFFSET = 7 * 3600000;
 const isoDay = date => date.toISOString().slice(0, 10);
@@ -12,8 +11,24 @@ function activeMonday(instant) {
 }
 
 function defaultSettings(week, per = 2) {
-  const deadlineMs = Date.parse(week + 'T18:00:00+07:00') + 4 * DAY;
+  const deadlineMs = Date.parse(week + 'T00:00:00+07:00') - 10 * 60000;
   return { week, per, deadlineMs, deadline: new Date(deadlineMs).toISOString(), locked: false };
+}
+
+function upcomingCycle(config) {
+  const monday = Date.parse(config.week + 'T00:00:00+07:00');
+  const week = isoDay(new Date(monday + OFFSET + 7 * DAY));
+  return { ...defaultSettings(week, config.per), opensAtMs: monday + 5 * DAY };
+}
+
+function registrationSettings(config, now = Date.now()) {
+  const next = config?.nextCycle;
+  return next && now >= next.opensAtMs ? next : config;
+}
+
+function needsCyclePreparation(config) {
+  return !Number.isFinite(config.deadlineMs) || !config.nextCycle ||
+    Object.entries(upcomingCycle(config)).some(([key, value]) => config.nextCycle[key] !== value);
 }
 
 function validateSettings({ week, per, deadlineMs }) {
@@ -52,10 +67,10 @@ async function changeCycle(db, { instant = new Date(), settings, expectedWeek, l
     }
     if (old && prepare) {
       await readPublishedWeek(db, tx, scheduleRef, current, now);
-      if (!Number.isFinite(old.deadlineMs)) {
-        const deadlineMs = Date.parse(old.deadline);
+      if (needsCyclePreparation(old)) {
+        const deadlineMs = Number.isFinite(old.deadlineMs) ? old.deadlineMs : Date.parse(old.deadline);
         if (!Number.isFinite(deadlineMs)) throw new Error('Kiểm tra hạn chót của tuần hiện tại.');
-        tx.update(configRef, { deadlineMs });
+        tx.update(configRef, { deadlineMs, nextCycle: upcomingCycle(old) });
       }
       return current;
     }
@@ -64,14 +79,15 @@ async function changeCycle(db, { instant = new Date(), settings, expectedWeek, l
       // Reopening after the deadline is an explicit override until the next
       // deadline edit or rollover. An early unlock still honors a future deadline.
       tx.update(configRef, { locked: lock, forceOpen: !lock && Date.parse(old.deadline) <= now,
-        deadlineMs: Date.parse(old.deadline) });
+        deadlineMs: Date.parse(old.deadline), nextCycle: upcomingCycle(old) });
       return current;
     }
     const next = settings ? validateSettings(settings) : defaultSettings(activeMonday(instant), old?.per);
     if (current && current >= next.week) {
       if (!settings) return current; // duplicate, delayed event, or manually advanced
       if (current > next.week) throw new Error('Chỉ có thể chuyển sang tuần sau.');
-      tx.update(configRef, { ...next, forceOpen: old.deadlineMs === next.deadlineMs && old.forceOpen === true });
+      tx.update(configRef, { ...next, forceOpen: old.deadlineMs === next.deadlineMs && old.forceOpen === true,
+        nextCycle: upcomingCycle(next) });
       return current;
     }
     if (current) {
@@ -84,7 +100,7 @@ async function changeCycle(db, { instant = new Date(), settings, expectedWeek, l
     } else {
       await readPublishedWeek(db, tx, scheduleRef, next.week, now);
     }
-    tx.set(configRef, { ...next, locked: false, forceOpen: false });
+    tx.set(configRef, { ...next, locked: false, forceOpen: false, nextCycle: upcomingCycle(next) });
     tx.set(db.doc('meda/cycle'), { week: next.week, createdAt: now });
     tx.set(db.doc('meda/lastReset'), { previousWeek: current, newWeek: next.week,
       performedAt: now, type: settings ? 'administrator' : 'server' });
@@ -92,4 +108,4 @@ async function changeCycle(db, { instant = new Date(), settings, expectedWeek, l
   });
 }
 
-module.exports = { activeMonday, defaultSettings, changeCycle };
+module.exports = { activeMonday, defaultSettings, upcomingCycle, registrationSettings, needsCyclePreparation, changeCycle };

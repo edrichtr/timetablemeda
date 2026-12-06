@@ -10,6 +10,11 @@ service cloud.firestore {
     function member() { return anonymousEmployee() || (request.auth != null && role() in ['admin', 'employee']); }
     function admin() { return request.auth != null && !anonymousEmployee() && role() == 'admin'; }
     function config() { return get(/databases/$(database)/documents/meda/config).data; }
+    function registrationConfig() {
+      let current = config();
+      let next = current.get('nextCycle', {});
+      return 'opensAtMs' in next && request.time.toMillis() >= next.opensAtMs ? next : current;
+    }
     function open(c) {
       return !c.get('locked', false) &&
         (c.get('forceOpen', false) || request.time.toMillis() < c.deadlineMs);
@@ -35,22 +40,23 @@ service cloud.firestore {
       allow delete: if admin();
     }
     match /meda_regs/{id} {
-      function ownId() {
-        let week = config().week;
+      function ownId(week) {
         let legacy = anonymousEmployee() ? '' : get(/databases/$(database)/documents/meda_roles/$(request.auth.uid)).data.get('legacyRegistrationId', '');
         return legacy.matches('^' + week + '_.+') ? id == legacy : id == week + '_' + request.auth.uid;
       }
       function validRegistration() {
-        let c = config();
+        let c = registrationConfig();
         let r = request.resource.data;
-        return member() && ownId() && open(c) && r.week == c.week && r.owner == request.auth.uid &&
-          r.keys().hasOnly(['id', 'name', 'week', 'owner', 'slots', 'ts']) && r.id == id &&
+        return member() && ownId(c.week) && open(c) && r.week == c.week && r.owner == request.auth.uid &&
+          r.keys().hasOnly(['id', 'name', 'week', 'owner', 'slots', 'ts', 'employeeCode', 'updatedAt']) && r.id == id &&
+          (!('updatedAt' in r) || r.updatedAt == request.time) &&
           r.name is string && r.name.size() > 0 && r.name.size() <= 30 &&
+          (!('employeeCode' in r) || (r.employeeCode is string && r.employeeCode.matches('^[A-Z0-9][A-Z0-9_-]{0,23}$'))) &&
           r.slots is map && r.slots.size() > 0 && r.slots.values().toSet().hasOnly([true]) &&
           r.slots.keys().hasOnly(['0C','0T1','0T2','1C','1T1','1T2','2C','2T1','2T2',
                                   '3C','3T1','3T2','4C','4T1','4T2','5C','5T1','5T2','6C','6T1','6T2']);
       }
-      allow get: if admin() || (member() && ownId() &&
+      allow get: if admin() || (member() && ownId(registrationConfig().week) &&
         (!exists(/databases/$(database)/documents/meda_regs/$(id)) || ownsRecord()));
       function ownsRecord() {
         return resource.data.get('owner', '') == request.auth.uid ||
@@ -58,13 +64,39 @@ service cloud.firestore {
       }
       allow list: if admin();
       allow create: if validRegistration() && request.resource.data.ts == request.time;
-      allow update: if validRegistration() && ownsRecord() && resource.data.week == config().week && request.resource.data.ts == resource.data.ts;
+      allow update: if validRegistration() && ownsRecord() && resource.data.week == request.resource.data.week &&
+        request.resource.data.ts == resource.data.ts;
       allow delete: if admin() && resource.data.week == config().week;
     }
     match /meda_archive/{week} {
       allow read: if admin();
       allow create: if admin() && request.resource.data.config.week is string &&
         request.resource.data.registrationsSource == 'meda_regs';
+    }
+    match /meda_staff/{code} {
+      allow read: if admin();
+      allow create, update: if admin() && code.matches('^[A-Z0-9][A-Z0-9_-]{0,23}$') &&
+        request.resource.data.keys().hasOnly(['name', 'active', 'activeSince']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 30 && request.resource.data.active is bool &&
+        request.resource.data.activeSince is timestamp;
+    }
+    match /meda_publications/{week} {
+      allow create, update: if admin() && config().week == week && !open(config()) &&
+        request.resource.data.week == week && request.resource.data.assignments is map &&
+        getAfter(/databases/$(database)/documents/meda/schedule).data.week == week &&
+        request.resource.data.at == getAfter(/databases/$(database)/documents/meda/schedule).data.at;
+      allow delete: if admin() && config().week == week &&
+        !existsAfter(/databases/$(database)/documents/meda/schedule);
+    }
+    match /meda_operations/checklist {
+      allow get: if admin();
+    }
+    match /meda_checklist_weeks/{week} {
+      allow read: if admin();
+    }
+    match /meda_registration_weeks/{week} {
+      allow read: if admin();
     }
   }
 }
