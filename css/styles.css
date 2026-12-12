@@ -882,3 +882,743 @@ section[id] { scroll-margin-top: 12px; }
   .form-group { min-width: 0; }
   .status-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+
+/* ---- Auto Schedule & Checkboxes ---- */
+.status-badge.scheduled {
+  background: var(--warning-light);
+  color: var(--text);
+  border: 1px solid var(--warning);
+}
+
+.status-indicator.status-failed {
+  background: var(--danger-light);
+  color: var(--danger);
+}
+
+.status-indicator.status-muted {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.auto-schedule-box {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--border);
+}
+
+.auto-schedule-box h3 {
+  margin-top: 0;
+}
+
+.checkbox-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+.checkbox-strong {
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.sub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.btn-danger-outline {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background: var(--danger-light);
+  border-color: var(--danger);
+}
+
+/* ---- In-page Checklists ---- */
+.checklist-meta-bar {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px 2px;
+  margin-bottom: 14px;
+}
+
+.checklist-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.checklist-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.checklist-card {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.checklist-card-summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 12px 14px;
+  background: var(--bg-subtle);
+}
+
+.checklist-card-summary::-webkit-details-marker {
+  display: none;
+}
+
+.checklist-card-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checklist-badges,
+.zalo-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.zalo-tag {
+  background: var(--accent-light);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.checklist-card-body {
+  padding: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.checklist-quick-row {
+  margin-bottom: 10px;
+}
+
+.checklist-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.checklist-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--bg);
+}
+
+.checklist-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.checklist-item-label {
+  flex: 1 1 240px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.req-mark {
+  color: var(--danger);
+  margin-left: 4px;
+  font-weight: 700;
+}
+
+.cl-choice-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cl-choice {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: var(--radius-full);
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.cl-choice-ok[aria-pressed="true"] {
+  background: var(--success);
+  border-color: var(--success);
+  color: var(--text-on-dark);
+}
+
+.cl-choice-fail[aria-pressed="true"] {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.cl-choice-na[aria-pressed="true"] {
+  background: var(--text-secondary);
+  border-color: var(--text-secondary);
+  color: var(--surface);
+}
+
+.checklist-note-input,
+.checklist-text-input {
+  margin-top: 8px;
+}
+
+.checklist-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.checklist-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+/* ---- Admin Checklist Templates ---- */
+.template-summary-list,
+.checklist-admin-list,
+.zalo-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.template-summary-card,
+.template-editor-card,
+.zalo-queue-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  background: var(--bg);
+}
+
+.template-items-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.template-item-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.template-item-row .input {
+  flex: 1 1 200px;
+}
+
+.template-item-row select.input {
+  flex: 0 1 165px;
+}
+
+/* ---- Zalo Flow & Queue ---- */
+.zalo-pipeline {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.zalo-step {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--accent-light);
+}
+
+.zalo-step strong {
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.zalo-step small {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.zalo-events-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 4px 16px;
+  margin: 8px 0;
+}
+
+.zalo-quick-box {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+}
+
+.zalo-custom-send {
+  margin-top: 12px;
+}
+
+.zalo-queue-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.zalo-queue-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.zalo-preview {
+  margin-top: 8px;
+}
+
+.zalo-preview summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.zalo-message-pre {
+  margin: 8px 0 0;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-family: inherit;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.zalo-guide {
+  margin-top: 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+}
+
+.zalo-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.zalo-guide-steps {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 480px) {
+  .checklist-item-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .checklist-item-label {
+    flex: none;
+  }
+  .cl-choice-group {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .cl-choice {
+    text-align: center;
+    padding: 8px 4px;
+  }
+  .template-item-row select.input {
+    flex: 1 1 100%;
+  }
+}
+
+/* ---- Flow Switching & Enhanced UI ---- */
+.flow-hidden {
+  display: none !important;
+}
+
+.rules-callout {
+  background: var(--warning-light);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+
+.rules-callout ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.cl-timer-banner {
+  margin-top: 8px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.cl-timer-banner.timer-ok {
+  background: var(--success-light);
+  color: var(--success);
+  border: 1px solid var(--success);
+}
+
+.cl-timer-banner.timer-info {
+  background: var(--accent-light);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+.cl-timer-banner.timer-late {
+  background: var(--danger-light);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+
+.flow-choice-pill {
+  padding: 10px 16px;
+  white-space: normal;
+  text-align: left;
+  max-width: 100%;
+}
+
+.checklist-group-title {
+  margin: 14px 0 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--accent);
+}
+
+.checklist-helper {
+  margin: 4px 0 0;
+  white-space: pre-line;
+}
+
+.sr-only-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+.photo-preview-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.photo-preview-img {
+  max-width: 140px;
+  max-height: 110px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+.photo-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.photo-thumb {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 160px;
+}
+
+.photo-thumb img {
+  width: 150px;
+  height: 110px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+.photo-thumb figcaption {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.multi-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 4px 12px;
+  margin-top: 8px;
+}
+
+.admin-alerts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.alert-card {
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.alert-card-danger {
+  background: var(--danger-light);
+  border: 1px solid var(--danger);
+  color: var(--text);
+}
+
+.alert-card-warn {
+  background: var(--warning-light);
+  border: 1px solid var(--warning);
+  color: var(--text);
+}
+
+.alert-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.alert-inline-warn {
+  color: var(--danger);
+  font-weight: 600;
+  font-size: 13px;
+  margin: 6px 0;
+}
+
+.status-indicator.status-warning {
+  background: var(--warning-light);
+  color: var(--text);
+  border: 1px solid var(--warning);
+}
+
+.text-danger {
+  color: var(--danger);
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.kpi-card strong {
+  font-size: 17px;
+}
+
+.sheets-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.link-list a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.zalo-conn-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+
+.zalo-connect-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  background: var(--bg);
+  margin: 10px 0;
+}
+
+.input-with-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.input-with-action .input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  .nav-tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+  .employee-actions {
+    grid-template-columns: 1fr;
+  }
+  .employee-actions .btn {
+    white-space: normal;
+  }
+}
+
+.zalo-id-helper {
+  margin-top: 4px;
+  margin-bottom: 8px;
+}
+
+.zalo-cors-hint {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+  background: var(--bg-subtle);
+  line-height: 1.5;
+}
+
+.zalo-chat-picker {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+}
+
+.zalo-chat-option {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.zalo-chat-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.zalo-chat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.zalo-type-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--accent-light);
+  color: var(--accent);
+}
+
+.zalo-id-code {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.zalo-relay-details {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.zalo-relay-details summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.zalo-lock-card,
+.zalo-change-pass-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+
+.zalo-unlocked-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--accent-light);
+  margin-bottom: 12px;
+}

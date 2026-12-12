@@ -36,7 +36,7 @@ export async function exportSchedulePDF({ cells, config, title = 'Mê Đá · L�
   const width = pdf.internal.pageSize.getWidth();
   const height = pdf.internal.pageSize.getHeight();
   const date = i => dayDate(config.week, i).toLocaleDateString('vi-VN');
-  const range = date(0) + ' – ' + date(6);
+  const range = date(0) + ' – ' + date(DAY_NAMES.length - 1);
   const base = {
     theme: 'grid', startY: 29, margin: { top: 29, bottom: 15, left: 12, right: 12 },
     styles: { font: 'Meda', fontStyle: 'normal', fontSize: 9, cellPadding: 2.2, overflow: 'linebreak', valign: 'middle' },

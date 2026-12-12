@@ -1,8 +1,17 @@
 const { messageRef, queueEntry } = require('./zalo');
-const { settingsRef, checklistWeek, matchChecklist, shiftFor, workWeek, formatInstant,
-  checklistTrackingStart, nextCheckAt, syncPublication, syncCurrentPublications } = require('./workforce');
+const { OPEN_GRACE_MS, settingsRef, checklistWeek, matchChecklist, shiftFor, workWeek, formatInstant,
+  checklistTrackingStart, nextCheckAt, nextOpenCheckAt, syncPublication, syncCurrentPublications } = require('./workforce');
 const { assessChecklist, describeAnswer } = require('./checklist-results');
 const { checklistResponderUrl } = require('../js/checklist-form-url.js');
+
+function detectReportType(answers) {
+  for (const answer of answers || []) {
+    const text = (String(answer?.label || '') + ' ' + String(answer?.value || '')).toLowerCase();
+    if (text.includes('đầu ca')) return 'dau_ca';
+    if (text.includes('cuối ca')) return 'cuoi_ca';
+  }
+  return 'unknown';
+}
 
 async function activateChecklist(db, formId, now, { replacesFormId, publishedUrl, matchingEnabled = true } = {}) {
   const url = publishedUrl && checklistResponderUrl(publishedUrl);
@@ -57,31 +66,58 @@ async function recordSubmission(db, body, now) {
     const matchingSince = checklistTrackingStart(connection.data());
     const item = matchingSince != null && match?.startsAt >= matchingSince && submittedAt >= match.startsAt ? match : null;
     const assessment = assessChecklist(answers);
+    const reportType = detectReportType(answers);
     let status = 'unmatched';
+    let dueAtMs = null;
+    let lateMinutes = 0;
     if (item) {
-      status = submittedAt <= item.endsAt ? 'on-time' : 'late';
-      item.submittedAt = Math.min(item.submittedAt ?? Infinity, submittedAt);
+      const openDueAt = Number.isFinite(item.openDueAt) ? item.openDueAt : item.startsAt + OPEN_GRACE_MS;
+      dueAtMs = reportType === 'dau_ca' ? openDueAt : item.endsAt;
+      status = submittedAt <= dueAtMs ? 'on-time' : 'late';
+      lateMinutes = submittedAt > dueAtMs ? Math.max(1, Math.ceil((submittedAt - dueAtMs) / 60000)) : 0;
+      if (reportType === 'dau_ca') {
+        item.openSubmittedAt = Math.min(item.openSubmittedAt ?? Infinity, submittedAt);
+      } else {
+        item.submittedAt = Math.min(item.submittedAt ?? Infinity, submittedAt);
+        if (reportType === 'unknown') {
+          item.openSubmittedAt = Math.min(item.openSubmittedAt ?? Infinity, submittedAt);
+        }
+      }
       const last = item.assessmentAt ?? 0;
       if (submittedAt > last || (submittedAt === last && receipt.id > (item.assessmentRef || ''))) {
         item.assessment = assessment;
         item.assessmentAt = submittedAt;
         item.assessmentRef = receipt.id;
       }
-      tx.update(roster.ref, { items, nextCheckAt: nextCheckAt(items, matchingSince) });
+      tx.update(roster.ref, {
+        items,
+        nextCheckAt: nextCheckAt(items, matchingSince),
+        nextOpenCheckAt: nextOpenCheckAt(items, matchingSince),
+      });
     }
-    const title = { 'on-time': 'Checklist đúng hạn', late: 'Checklist nộp muộn',
-      unmatched: 'Checklist chưa ghép được ca đã công bố' }[status];
+    const title = reportType === 'dau_ca' && status === 'late'
+      ? '🚨 Checklist ĐẦU CA muộn quá 30p (+' + lateMinutes + 'p)'
+      : { 'on-time': 'Checklist đúng hạn', late: 'Checklist nộp muộn',
+        unmatched: 'Checklist chưa ghép được ca đã công bố' }[status];
     const who = item ? item.name + ' (' + item.code + ')' : employee || 'Chưa xác định nhân viên';
     const total = assessment.completed + assessment.incomplete;
     const message = [title, who, [date, body.shift].filter(Boolean).join(' · '),
       'Giờ nộp: ' + formatInstant(submittedAt),
-      ...(item ? ['Hạn nộp: ' + formatInstant(item.endsAt)] : []),
+      ...(dueAtMs ? ['Hạn nộp: ' + formatInstant(dueAtMs)] : []),
       ...(total ? ['Mục đạt: ' + assessment.completed + '/' + total] : []),
       '', ...answers.map(describeAnswer),
     ].join('\n');
-    tx.create(submission, { formId, responseId, employee, date, shift: shift || body.shift, submittedAt,
-      receivedAt: now, matchedCode: item?.code || null, status, assessment, answers });
-    tx.create(receipt, queueEntry(message, now));
+    tx.create(submission, {
+      formId, responseId, employee, date, shift: shift || body.shift, submittedAt,
+      receivedAt: now, matchedCode: item?.code || null, status, reportType,
+      dueAtMs, lateMinutes, assessment, answers, source: 'google-form',
+    });
+    tx.create(receipt, queueEntry(message, now, {
+      eventType: 'checklist',
+      target: 'admin',
+      title: title + ' · ' + who,
+      createdAt: now,
+    }));
     return 'accepted';
   });
 }

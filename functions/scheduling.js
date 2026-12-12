@@ -3,7 +3,7 @@ const SHIFTS = [
   ['T1', 'Ca 1 tối', '18:00–20:00'],
   ['T2', 'Ca 2 tối', '20:00–22:00'],
 ];
-const DAY_NAMES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+const DAY_NAMES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6'];
 const EMPLOYEE_CODE = /^[A-Z0-9][A-Z0-9_-]{0,23}$/;
 
 function cleanRegistration(record) {

@@ -20,7 +20,7 @@ test('published shifts use stable codes and keep completed shifts during schedul
   const start = Date.parse('2027-01-04T00:00:00+07:00');
   const { items, unmatched } = workforce.checklistItems(monday, {
     '0C': [{ employeeCode: 'NV01', name: 'Đỗ Hà' }, { name: 'Đỗ Hà' }],
-    '5T2': [{ name: 'Minh An' }],
+    '4T2': [{ name: 'Minh An' }],
   }, roster, {}, start);
   assert.deepEqual(unmatched, ['Đỗ Hà']);
   assert.equal(Object.keys(items).length, 2);
@@ -28,6 +28,8 @@ test('published shifts use stable codes and keep completed shifts during schedul
   assert.equal(shift.endsAt, Date.parse('2027-01-04T16:00:00+07:00'));
   assert.equal(workforce.nextCheckAt(items, start), shift.endsAt + 60000);
   assert.equal(workforce.shiftFor('Ca 2 tối'), 'T2');
+  assert.equal(workforce.shiftFor('Ca Chiều'), 'C');
+  assert.equal(workforce.shiftFor('Ca Tối'), 'T1');
   assert.equal(workforce.workWeek('2027-01-10'), monday);
   assert.equal(workforce.workWeek('2027-02-30'), null);
 
@@ -90,8 +92,10 @@ test('Zalo message parts fit the API limit and preserve Vietnamese text and emoj
 test('the Spark worker polls regularly and checks near shift and registration boundaries', () => {
   const at = (day, clock) => Date.parse(day + 'T' + clock + ':30+07:00');
   assert.equal(spark.workSlot(at('2027-01-03', '12:02')), at('2027-01-03', '12:00') - 30000);
+  assert.equal(spark.workSlot(at('2027-01-03', '14:31')), at('2027-01-03', '14:31') - 30000);
   assert.equal(spark.workSlot(at('2027-01-03', '16:01')), at('2027-01-03', '16:01') - 30000);
-  assert.equal(spark.workSlot(at('2027-01-03', '23:51')), at('2027-01-03', '23:51') - 30000);
+  assert.equal(spark.workSlot(at('2027-01-04', '00:01')), at('2027-01-04', '00:01') - 30000);
+  assert.equal(spark.workSlot(at('2027-01-01', '18:31'), { enabled: true, openDay: 5, openTime: '18:30', closeDay: 1, closeTime: '00:00' }), at('2027-01-01', '18:31') - 30000);
 });
 
 test('the Apps Script bundle lists only the supplied Form without a Node runtime', async () => {
@@ -113,4 +117,148 @@ test('the Apps Script bundle lists only the supplied Form without a Node runtime
   assert.equal(typeof context.medaScheduledWork, 'function');
   context.medaListQuestions();
   assert.ok(log.some(value => value.includes('101 Mã nhân viên')));
+});
+
+test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and captures webhook chats', async () => {
+  const code = await readFile(new URL('../scripts/google-form-checklist.gs', import.meta.url), 'utf8');
+  const scriptProps = new Map();
+  const fetchCalls = [];
+  let mockFetchImpl = () => ({ getResponseCode: () => 200, getContentText: () => '{}' });
+
+  const context = {
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: key => (scriptProps.has(key) ? scriptProps.get(key) : null),
+        setProperty: (key, val) => scriptProps.set(key, String(val)),
+        setProperties: obj => Object.entries(obj).forEach(([k, v]) => scriptProps.set(k, String(v))),
+        deleteProperty: key => scriptProps.delete(key),
+      }),
+    },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: text => ({
+        _text: text,
+        setMimeType() { return this; },
+        getContent() { return this._text; },
+      }),
+    },
+    UrlFetchApp: {
+      fetch: (url, opts) => {
+        fetchCalls.push({ url, opts });
+        return mockFetchImpl(url, opts);
+      },
+    },
+    console: { log: () => {}, warn: () => {} },
+  };
+  runInNewContext(code, context);
+
+  const post = body => JSON.parse(context.doPost({ postData: { contents: JSON.stringify(body) } }).getContent());
+
+  // 1. doGet health check
+  const getRes = JSON.parse(context.doGet({}).getContent());
+  assert.equal(getRes.ok, true);
+  assert.equal(getRes.data.service, 'meda-zalo-proxy');
+
+  // 2. Incoming Zalo Webhook push auto-captures chat ID without requiring secret
+  scriptProps.set('MEDA_WEBHOOK_SECRET', 'my-secret');
+  const whRes = post({
+    event_name: 'message.text.received',
+    message: {
+      chat: { id: 'wh_group_77', chat_type: 'GROUP', title: 'Ca Mê Đá' },
+      from: { id: 'wh_user_1', display_name: 'Huy' },
+      text: 'Xin chào bot',
+    },
+  });
+  assert.equal(whRes.ok, true);
+  assert.equal(whRes.data.captured, 1);
+
+  // 3. getUpdates handles single-object result from Zalo API
+  mockFetchImpl = () => ({
+    getResponseCode: () => 200,
+    getContentText: () => JSON.stringify({
+      ok: true,
+      result: {
+        message: {
+          chat: { id: 'z_admin_11', chat_type: 'PRIVATE' },
+          from: { id: 'z_admin_11', display_name: 'Admin Lan' },
+          text: 'test',
+        },
+      },
+    }),
+  });
+  const updRes = post({
+    action: 'getUpdates',
+    secret: 'my-secret',
+    apiEndpoint: 'https://bot-api.zaloplatforms.com/bot{TOKEN}/sendMessage',
+    botToken: 'bot555:TOKEN',
+  });
+  assert.equal(updRes.ok, true);
+  assert.equal(fetchCalls[0].url, 'https://bot-api.zaloplatforms.com/bot555:TOKEN/getUpdates');
+  assert.equal(JSON.parse(fetchCalls[0].opts.payload).timeout, 5);
+  assert.ok(updRes.data.chats.some(c => c.id === 'z_admin_11' && c.type === 'private'));
+  assert.ok(updRes.data.chats.some(c => c.id === 'wh_group_77' && c.type === 'group'));
+
+  // 4. getUpdates conflict (409 webhook enabled) falls back cleanly to captured webhook chats
+  mockFetchImpl = () => ({
+    getResponseCode: () => 409,
+    getContentText: () => JSON.stringify({ ok: false, error_code: 409, description: "Conflict: can't use getUpdates while webhook is set" }),
+  });
+  const conflictRes = post({
+    action: 'getUpdates',
+    secret: 'my-secret',
+    botToken: '555:TOKEN',
+  });
+  assert.equal(conflictRes.ok, true);
+  assert.equal(conflictRes.data.webhookConflict, true);
+  assert.ok(conflictRes.data.chats.length >= 2);
+
+  // 5. sendMessage validates against 'admin' and sends real chat_id
+  const invalidSend = post({
+    action: 'sendMessage',
+    secret: 'my-secret',
+    botToken: '555:TOKEN',
+    chat_id: 'admin',
+    text: 'Test',
+  });
+  assert.equal(invalidSend.ok, false);
+  assert.equal(invalidSend.status, 400);
+
+  mockFetchImpl = () => ({
+    getResponseCode: () => 200,
+    getContentText: () => JSON.stringify({ ok: true, result: { message_id: 'm1' } }),
+  });
+  const sendRes = post({
+    action: 'sendMessage',
+    secret: 'my-secret',
+    botToken: '555:TOKEN',
+    chat_id: 'z_admin_11',
+    text: 'Xin chào từ proxy',
+  });
+  assert.equal(sendRes.ok, true);
+  assert.equal(sendRes.sentParts, 1);
+  assert.equal(fetchCalls.at(-1).url, 'https://bot-api.zaloplatforms.com/bot555:TOKEN/sendMessage');
+  assert.deepEqual(JSON.parse(fetchCalls.at(-1).opts.payload), { chat_id: 'z_admin_11', text: 'Xin chào từ proxy' });
+
+  // 6. syncConfig saves Zalo credentials into Script Properties and rejects 'admin'
+  const badSync = post({
+    action: 'syncConfig',
+    secret: 'my-secret',
+    botToken: 'bot555:TOKEN',
+    adminChatId: 'admin',
+  });
+  assert.equal(badSync.ok, false);
+  assert.equal(badSync.status, 400);
+
+  const okSync = post({
+    action: 'syncConfig',
+    secret: 'my-secret',
+    botToken: 'bot555:NewToken',
+    apiEndpoint: 'https://bot-api.zaloplatforms.com/bot{TOKEN}/sendMessage',
+    adminChatId: 'z_new_admin',
+    groupChatId: '',
+  });
+  assert.equal(okSync.ok, true);
+  assert.equal(scriptProps.get('ZALO_BOT_TOKEN'), '555:NewToken');
+  assert.equal(scriptProps.get('ZALO_ADMIN_CHAT_ID'), 'z_new_admin');
+  assert.equal(scriptProps.has('ZALO_GROUP_CHAT_ID'), false);
 });

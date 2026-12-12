@@ -1,6 +1,9 @@
 .tools/
 node_modules/
 .firebase/
+.clasp.json
+.clasprc.json
+gas-dist/
 *-debug.log
 *.log
 test-results/

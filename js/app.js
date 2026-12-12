@@ -1,15 +1,30 @@
 import { SHIFTS, DAY_NAMES } from './constants.js';
 import { $, h, pad, ymd, fromYmd, mondayOf, fmtDayMonth, fmtDateTime, dayDate } from './utils.js';
 import api, { localTest, loopback, managerView } from './firebase-service.js';
-import { buildSchedule, resultToCells, sameCells, isLocked, weekRegistrations, isPublished } from './scheduler.js';
+import { buildSchedule, resultToCells, sameCells, registrationPhase, isLocked, weekRegistrations, isPublished } from './scheduler.js';
 import { exportSchedulePDF } from './pdf-export.js';
 import { getNextResetTime } from './weekly-reset.js';
 import { toast } from './toast.js';
 import { RegistrationDraft } from './registration-draft.js';
-import { activeMonday, defaultSettings, registrationSettings } from './vendor/firebase.js';
+import {
+  DEFAULT_AUTO_SCHEDULE, WEEKDAY_LABELS, normalizeAutoSchedule, windowForWeek,
+  activeMonday, defaultSettings, registrationSettings,
+} from './vendor/firebase.js';
 import { mountWorkforce } from './workforce-view.js';
+import { mountChecklistView } from './checklist-view.js';
+import { mountChecklistAdmin } from './checklist-admin-view.js';
+import { mountZaloView } from './zalo-view.js';
+import {
+  DEFAULT_ZALO_PUBLIC, DEFAULT_ZALO_OPERATIONS, normalizeZaloPublic, normalizeZaloOperations,
+  formatZaloMessage, dispatchZaloNotification,
+} from './zalo-flow.js';
 
-const state = {};
+const state = {
+  zaloPublic: normalizeZaloPublic(DEFAULT_ZALO_PUBLIC),
+  zaloOps: normalizeZaloOperations(DEFAULT_ZALO_OPERATIONS),
+  rosterQuery: '',
+  activeFlow: null,
+};
 const currentWeekRegs = () => weekRegistrations(state.registrations, state.config);
 const currentDayDate = i => dayDate(state.config.week, i);
 let session = 0;
@@ -18,49 +33,85 @@ let dataListeners = [];
 let weekListeners = [];
 
 function renderStatus() {
-  $('#timer').hidden = !state.config || isLocked(state.config) || state.config.forceOpen;
+  const phase = registrationPhase(state.config);
+  $('#timer').hidden = !state.config || phase === 'closed' || state.config.forceOpen;
   if (!state.config) {
     $('#wk-range').textContent = 'Chưa mở đăng ký';
     $('#dl-text').textContent = '—';
     $('#status-badge').textContent = '—';
     $('#status-badge').className = 'status-badge';
     $('#reg-count').textContent = '0';
-    $('#next-reset').textContent = getNextResetTime().formatted;
+    $('#next-reset').textContent = getNextResetTime(new Date(), DEFAULT_AUTO_SCHEDULE).formatted;
     return;
   }
 
   const weekStart = fromYmd(state.config.week);
   const weekEnd = new Date(weekStart);
-  weekEnd.setDate(weekEnd.getDate() + 6);
+  weekEnd.setDate(weekEnd.getDate() + DAY_NAMES.length - 1);
   $('#wk-range').textContent = fmtDayMonth(weekStart) + ' – ' + fmtDayMonth(weekEnd) + '/' + weekEnd.getFullYear();
 
   $('#dl-text').textContent = fmtDateTime(state.config.deadline);
 
-  const locked = isLocked(state.config);
   const badge = $('#status-badge');
-  badge.textContent = locked ? '🔒 Đã khóa' : '✅ Đang mở';
-  badge.className = 'status-badge ' + (locked ? 'locked' : 'open');
+  badge.textContent = phase === 'open' ? '✅ Đang mở' : phase === 'scheduled' ? '⏳ Chờ mở tự động' : '🔒 Đã khóa';
+  badge.className = 'status-badge ' + (phase === 'open' ? 'open' : phase === 'scheduled' ? 'scheduled' : 'locked');
 
   const regs = currentWeekRegs();
   $('#reg-count').textContent = String(regs.length);
-  
-  $('#next-reset').textContent = getNextResetTime().formatted;
+
+  $('#next-reset').textContent = getNextResetTime(new Date(), state.config.autoSchedule).formatted;
 }
 
 /* ========================================
  * Countdown Timer
  * ======================================== */
 
+function maybeAutoRolloverAdmin() {
+  if (!state.isAdmin || !state.savedConfig) return;
+  const cur = state.savedConfig;
+  const auto = normalizeAutoSchedule(cur.autoSchedule);
+  if (!auto.enabled) return;
+  const targetWeek = activeMonday(new Date(), auto);
+  if (!cur.week || cur.week >= targetWeek || state.autoRollingWeek === cur.week) return;
+  state.autoRollingWeek = cur.week;
+  api.updateWeek({ expectedWeek: cur.week }).then(newWeek => {
+    const win = windowForWeek(newWeek, auto);
+    const text = formatZaloMessage('window-opened', {
+      week: newWeek,
+      opensAt: win.opensAtMs,
+      deadline: win.deadlineMs,
+      per: cur.per || 2,
+    }, state.zaloPublic);
+    dispatchZaloNotification(api, {
+      eventType: 'window-opened',
+      target: 'both',
+      title: 'Mở đơn đăng ký tuần ' + newWeek,
+      text,
+      dedupId: 'open_' + newWeek,
+      isAdmin: true,
+      publicConfig: state.zaloPublic,
+      opsConfig: state.zaloOps,
+    }).catch(() => {});
+    toast('Đã hết Thứ 6 — tự động mở đơn tuần ' + newWeek + ' ✓');
+  }).catch(() => {
+    state.autoRollingWeek = null;
+  });
+}
+
 function tick() {
   if (!state.role) return;
   if (!state.isAdmin) {
     const active = registrationSettings(state.savedConfig);
     if (state.config !== active) applyConfig(active);
+  } else {
+    maybeAutoRolloverAdmin();
   }
+  const phase = registrationPhase(state.config);
   const locked = isLocked(state.config);
-  if (locked !== state.lastLockState) {
+  if (phase !== state.lastPhase || locked !== state.lastLockState) {
+    state.lastPhase = phase;
     state.lastLockState = locked;
-    if (!locked) state.editor?.schedule();
+    if (phase === 'open') state.editor?.schedule();
     renderAll();
   }
 
@@ -69,7 +120,10 @@ function tick() {
     return;
   }
 
-  const ms = Math.max(0, new Date(state.config.deadline) - Date.now());
+  const targetMs = phase === 'scheduled'
+    ? state.config.opensAtMs
+    : (state.config.deadlineMs ?? Date.parse(state.config.deadline));
+  const ms = Math.max(0, targetMs - Date.now());
   const vals = {
     d: Math.floor(ms / 86400000),
     h: Math.floor(ms / 3600000) % 24,
@@ -80,9 +134,11 @@ function tick() {
     const el = $('#cd-' + k);
     if (el) el.textContent = pad(vals[k]);
   }
-  $('#cd-msg').textContent = locked
-    ? 'Đã hết hạn đăng ký.'
-    : 'Thời gian còn lại để đăng ký.';
+  $('#cd-msg').textContent = phase === 'scheduled'
+    ? 'Đơn sẽ tự động mở lúc ' + fmtDateTime(state.config.opensAtMs) + '.'
+    : locked
+      ? 'Đã hết hạn đăng ký.'
+      : 'Thời gian còn lại để đăng ký.';
 }
 
 function paintEditor() {
@@ -123,9 +179,10 @@ function renderForm() {
   const box = $('#form');
   if (!box) return;
   
+  const phase = registrationPhase(state.config);
   const locked = isLocked(state.config);
   const editor = state.editor;
-  const key = (state.config ? state.config.week : '') + '|' + locked + '|' + Boolean(editor?.ready);
+  const key = (state.config ? state.config.week : '') + '|' + phase + '|' + Boolean(editor?.ready);
   if (key === state.formKey) { paintEditor(); return; }
   state.formKey = key;
   box.replaceChildren();
@@ -142,8 +199,10 @@ function renderForm() {
 
   if (locked) {
     box.append(h('div', { class: 'empty-state' },
-      h('div', { class: 'empty-icon' }, '⏰'),
-      h('p', {}, 'Đăng ký đã khóa. Quản lý sẽ công bố lịch chung khi sẵn sàng.'),
+      h('div', { class: 'empty-icon' }, phase === 'scheduled' ? '⏳' : '⏰'),
+      h('p', {}, phase === 'scheduled'
+        ? 'Đơn đăng ký tuần này sẽ tự động mở lúc ' + fmtDateTime(state.config.opensAtMs) + '.'
+        : 'Đăng ký đã khóa. Quản lý sẽ công bố lịch chung khi sẵn sàng.'),
     ));
     return;
   }
@@ -336,17 +395,15 @@ function missNote(count) {
 function renderRoster() {
   const box = $('#roster');
   if (!box) return;
-  
-  const regs = currentWeekRegs().sort((a, b) => a.ts - b.ts);
-  box.replaceChildren();
 
+  const regs = currentWeekRegs().sort((a, b) => a.ts - b.ts);
   const rosterTitle = $('#roster-title');
   if (rosterTitle) {
     rosterTitle.textContent = 'Danh sách đăng ký' + (state.config ? ' (' + regs.length + ' người)' : '');
   }
 
   if (!regs.length) {
-    box.append(h('div', { class: 'empty-state' },
+    box.replaceChildren(h('div', { class: 'empty-state' },
       h('div', { class: 'empty-icon' }, '👥'),
       h('p', {}, state.config ? 'Chưa có ai đăng ký.' : '—'),
     ));
@@ -354,18 +411,51 @@ function renderRoster() {
   }
 
   const list = h('div', { class: 'roster-list' });
-  regs.forEach(reg => {
-    list.append(h('div', { class: 'roster-item' },
-      h('span', { class: 'roster-name' }, reg.name),
-      h('span', { class: 'roster-shifts' }, Object.keys(reg.slots).length + ' ca'),
-      h('button', {
-        class: 'btn-icon btn-danger-icon',
-        title: 'Xóa đăng ký',
-        onclick: () => deleteRegistration(reg.id),
-      }, '✕'),
-    ));
-  });
-  box.append(list);
+  const renderFiltered = () => {
+    const q = (state.rosterQuery || '').trim().toLowerCase();
+    const filtered = q
+      ? regs.filter(r => r.name.toLowerCase().includes(q) || (r.employeeCode || '').toLowerCase().includes(q))
+      : regs;
+    if (!filtered.length) {
+      list.replaceChildren(h('p', { class: 'text-secondary text-sm' }, 'Không tìm thấy nhân viên khớp từ khóa.'));
+      return;
+    }
+    list.replaceChildren(...filtered.map(reg => {
+      const label = reg.employeeCode ? reg.name + ' (' + reg.employeeCode + ')' : reg.name;
+      const shiftSummary = DAY_NAMES.flatMap((d, idx) =>
+        SHIFTS.filter(([code]) => reg.slots[idx + code]).map(([, s]) => d + ' ' + s)
+      ).join(', ');
+      return h('div', { class: 'roster-item', title: shiftSummary },
+        h('span', { class: 'roster-name' }, label),
+        h('span', { class: 'roster-shifts' }, Object.keys(reg.slots).length + ' ca'),
+        h('button', {
+          class: 'btn-icon btn-danger-icon',
+          title: 'Xóa đăng ký',
+          onclick: () => deleteRegistration(reg.id),
+        }, '✕'),
+      );
+    }));
+  };
+
+  let searchInput = box.querySelector('#roster-search');
+  if (!searchInput) {
+    searchInput = h('input', {
+      id: 'roster-search',
+      type: 'search',
+      class: 'input',
+      style: 'margin-bottom: 10px; max-width: 340px;',
+      placeholder: 'Tìm nhanh người đã đăng ký…',
+      value: state.rosterQuery || '',
+      oninput: () => {
+        state.rosterQuery = searchInput.value;
+        renderFiltered();
+      },
+    });
+    box.replaceChildren(searchInput, list);
+  } else {
+    box.replaceChildren(searchInput, list);
+  }
+  renderFiltered();
 }
 
 async function deleteRegistration(id) {
@@ -408,11 +498,16 @@ function renderAdminSchedule() {
   const published = isPublished(state.schedule, state.config);
   const same = published && sameCells(cells, state.schedule.cells);
 
+  const phase = registrationPhase(state.config);
   // Status info
   box.append(
     h('div', { class: 'schedule-status' },
       h('span', { class: 'status-indicator ' + (locked ? 'status-locked' : 'status-open') },
-        locked ? 'Đã khóa đăng ký · Sẵn sàng công bố' : 'Đang mở đăng ký · Lịch dự kiến'),
+        phase === 'scheduled'
+          ? 'Chờ tự động mở đơn · Lịch dự kiến'
+          : locked
+            ? 'Đã khóa đăng ký · Sẵn sàng công bố'
+            : 'Đang mở đăng ký · Lịch dự kiến'),
     ),
     el,
     missNote(miss),
@@ -470,6 +565,18 @@ async function publishSchedule() {
   try {
     await api.setSchedule(schedDoc, resultToCells(result, ({ name, employeeCode }) => ({ name, employeeCode })));
 
+    const zaloText = formatZaloMessage('published', { week: state.config.week, cells }, state.zaloPublic);
+    dispatchZaloNotification(api, {
+      eventType: 'published',
+      target: 'both',
+      title: 'Lịch đã công bố · Tuần ' + state.config.week,
+      text: zaloText,
+      dedupId: 'pub_' + state.config.week + '_' + schedDoc.at,
+      isAdmin: true,
+      publicConfig: state.zaloPublic,
+      opsConfig: state.zaloOps,
+    }).catch(() => {});
+
     renderAdminSchedule();
     renderEmployeeSchedule();
     toast('Đã công bố lịch cho nhân viên ✓');
@@ -512,14 +619,55 @@ async function exportCurrentSchedule() {
 
 const localDeadline = deadline => new Date(Date.parse(deadline) + 7 * 3600000).toISOString().slice(0, 16);
 
+function readAutoScheduleForm() {
+  return {
+    enabled: Boolean($('#auto-enabled')?.checked ?? true),
+    openDay: Number($('#auto-open-day')?.value ?? DEFAULT_AUTO_SCHEDULE.openDay),
+    openTime: $('#auto-open-time')?.value || DEFAULT_AUTO_SCHEDULE.openTime,
+    closeDay: Number($('#auto-close-day')?.value ?? DEFAULT_AUTO_SCHEDULE.closeDay),
+    closeTime: $('#auto-close-time')?.value || DEFAULT_AUTO_SCHEDULE.closeTime,
+  };
+}
+
+function updateAutoPreview() {
+  const preview = $('#auto-preview');
+  if (!preview) return;
+  const auto = readAutoScheduleForm();
+  if (!auto.enabled) {
+    preview.textContent = 'Đang tắt tự động mở/đóng đơn theo lịch tuần. Quản lý chủ động thao tác thủ công.';
+    return;
+  }
+  if (auto.openDay === auto.closeDay && auto.openTime === auto.closeTime) {
+    preview.textContent = 'Thời điểm mở đơn và đóng đơn không được trùng nhau.';
+    return;
+  }
+  const targetWeek = state.config?.week || activeMonday(new Date(), auto);
+  const win = windowForWeek(targetWeek, auto);
+  const nextReset = getNextResetTime(new Date(), auto);
+  preview.textContent = 'Chu kỳ tuần ' + targetWeek + ': mở ' + fmtDateTime(win.opensAtMs) +
+    ' → đóng ' + fmtDateTime(win.deadlineMs) + '. Lần mở kế tiếp: ' + nextReset.formatted + '.';
+}
+
 function fillAdminForm() {
   const c = state.config || defaultSettings(activeMonday(new Date()));
+  const auto = normalizeAutoSchedule(c.autoSchedule);
   const aw = $('#admin-week');
   const ad = $('#admin-deadline');
   const ap = $('#admin-per');
   if (aw) aw.value = c.week;
   if (ad) ad.value = localDeadline(c.deadline);
   if (ap) ap.value = c.per || 2;
+  const ae = $('#auto-enabled');
+  const aod = $('#auto-open-day');
+  const aot = $('#auto-open-time');
+  const acd = $('#auto-close-day');
+  const act = $('#auto-close-time');
+  if (ae) ae.checked = auto.enabled;
+  if (aod) aod.value = String(auto.openDay);
+  if (aot) aot.value = auto.openTime;
+  if (acd) acd.value = String(auto.closeDay);
+  if (act) act.value = auto.closeTime;
+  updateAutoPreview();
 }
 
 async function saveConfig() {
@@ -543,9 +691,34 @@ async function saveConfig() {
   }
 }
 
+async function saveAutoScheduleConfig() {
+  const autoSchedule = readAutoScheduleForm();
+  if (autoSchedule.enabled && autoSchedule.openDay === autoSchedule.closeDay &&
+      autoSchedule.openTime === autoSchedule.closeTime) {
+    return toast('Thời điểm mở và đóng đơn không được trùng nhau.', true);
+  }
+  const applyToCurrent = Boolean($('#auto-apply-current')?.checked);
+  const btn = $('#auto-save-btn');
+  if (btn) btn.disabled = true;
+  try {
+    await api.updateWeek({
+      expectedWeek: state.config?.week || null,
+      autoSchedule,
+      applyToCurrent,
+    });
+    toast('Đã lưu lịch tự động mở/đóng đơn ✓');
+  } catch (e) {
+    toast('Chưa lưu được lịch tự động: ' + (e.message || e.code || 'lỗi'), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function buildAdminConfigUI() {
   const box = $('#admin-config');
   if (!box || box.children.length > 0) return;
+
+  const dayOptions = () => WEEKDAY_LABELS.map((label, idx) => h('option', { value: String(idx) }, label));
 
   box.append(
     h('div', { class: 'form-row' },
@@ -554,12 +727,15 @@ function buildAdminConfigUI() {
         h('input', { type: 'date', id: 'admin-week', class: 'input', onchange: event => {
           if (!event.target.value) return;
           const week = ymd(mondayOf(fromYmd(event.target.value)));
-          const deadline = state.config?.week === week ? state.config.deadline : defaultSettings(week).deadline;
+          const auto = state.config?.autoSchedule || DEFAULT_AUTO_SCHEDULE;
+          const deadline = state.config?.week === week
+            ? state.config.deadline
+            : defaultSettings(week, state.config?.per || 2, auto).deadline;
           $('#admin-deadline').value = localDeadline(deadline);
         } }),
       ),
       h('div', { class: 'form-group' },
-        h('label', { for: 'admin-deadline' }, 'Hạn chót (giờ Việt Nam)'),
+        h('label', { for: 'admin-deadline' }, 'Hạn đóng đơn (giờ Việt Nam)'),
         h('input', { type: 'datetime-local', id: 'admin-deadline', class: 'input' }),
       ),
       h('div', { class: 'form-group' },
@@ -573,6 +749,41 @@ function buildAdminConfigUI() {
     ),
     h('p', { class: 'text-muted text-sm' },
       'Chọn tuần sau để lưu tuần hiện tại vào lịch sử và mở đăng ký cho tuần mới.'),
+    h('div', { class: 'auto-schedule-box' },
+      h('h3', {}, 'Tự động mở & đóng đơn hàng tuần (lịch làm Thứ 2 – Thứ 6)'),
+      h('p', { class: 'text-sm text-secondary' },
+        'Tuần làm việc hiện tại tính từ Thứ 2 đến Thứ 6. Sau khi hết Thứ 6, mặc định Thứ 7 lúc 00:00 hệ thống tự mở đơn cho tuần kế tiếp và đóng vào Thứ 2 lúc 00:00 (quản lý có thể tùy chỉnh bên dưới).'),
+      h('label', { class: 'checkbox-line checkbox-strong' },
+        h('input', { type: 'checkbox', id: 'auto-enabled', checked: true, onchange: updateAutoPreview }),
+        h('span', {}, 'Tự động mở đơn & đóng đơn định kỳ mỗi tuần (giờ Việt Nam)'),
+      ),
+      h('div', { class: 'form-row' },
+        h('div', { class: 'form-group' },
+          h('label', { for: 'auto-open-day' }, 'Ngày tự động mở đơn (mặc định Thứ 7)'),
+          h('select', { id: 'auto-open-day', class: 'input', onchange: updateAutoPreview }, dayOptions()),
+        ),
+        h('div', { class: 'form-group' },
+          h('label', { for: 'auto-open-time' }, 'Giờ mở đơn'),
+          h('input', { type: 'time', id: 'auto-open-time', class: 'input', onchange: updateAutoPreview }),
+        ),
+        h('div', { class: 'form-group' },
+          h('label', { for: 'auto-close-day' }, 'Ngày tự động đóng đơn (mặc định Thứ 2)'),
+          h('select', { id: 'auto-close-day', class: 'input', onchange: updateAutoPreview }, dayOptions()),
+        ),
+        h('div', { class: 'form-group' },
+          h('label', { for: 'auto-close-time' }, 'Giờ đóng đơn'),
+          h('input', { type: 'time', id: 'auto-close-time', class: 'input', onchange: updateAutoPreview }),
+        ),
+      ),
+      h('label', { class: 'checkbox-line' },
+        h('input', { type: 'checkbox', id: 'auto-apply-current' }),
+        h('span', {}, 'Áp dụng luôn hạn mở/đóng mới này cho tuần đang hiển thị'),
+      ),
+      h('p', { id: 'auto-preview', class: 'text-sm text-secondary' }),
+      h('div', { class: 'form-actions' },
+        h('button', { class: 'btn btn-accent', type: 'button', id: 'auto-save-btn', onclick: saveAutoScheduleConfig }, 'Lưu lịch tự động'),
+      ),
+    ),
   );
   fillAdminForm();
 }
@@ -621,7 +832,7 @@ function renderArchives(archives) {
     const section = h('details', { class: 'archive-record' });
     const content = h('div', { class: 'archive-body' });
     section.append(h('summary', {}, 'Tuần ' + fmtDayMonth(dayDate(week, 0)) + ' – ' +
-      dayDate(week, 6).toLocaleDateString('vi-VN')), content);
+      dayDate(week, DAY_NAMES.length - 1).toLocaleDateString('vi-VN')), content);
     let loaded = false;
     section.ontoggle = async () => {
       if (!section.open || loaded) return;
@@ -708,9 +919,32 @@ function watchWeek(week) {
     return;
   }
   const editor = new RegistrationDraft({
-    week, owner: uid, namespace: localTest ? 'local' : 'live', save: api.saveReg,
+    week, owner: uid, namespace: localTest ? 'local' : 'live',
+    save: async record => {
+      await api.saveReg(record);
+      if (state.uid === uid) {
+        state.checklistView?.syncIdentity();
+        const text = formatZaloMessage('registration', record, state.zaloPublic);
+        dispatchZaloNotification(api, {
+          eventType: 'registration',
+          target: 'admin',
+          title: 'Đăng ký ca · ' + record.name,
+          text,
+          dedupId: 'reg_' + record.week + '_' + uid,
+          delayMs: 45000,
+          owner: uid,
+          publicConfig: state.zaloPublic,
+        }).catch(() => {});
+      }
+    },
     isOpen: () => active() && !isLocked(state.config),
-    notify: () => { if (state.editor === editor) { renderForm(); renderReview(); } },
+    notify: () => {
+      if (state.editor === editor) {
+        renderForm();
+        renderReview();
+        state.checklistView?.syncIdentity();
+      }
+    },
   });
   state.editor = editor;
   weekListeners.push(api.watchMine(editor.id, mine => {
@@ -725,12 +959,17 @@ function watchWeek(week) {
 function closeDashboard() {
   dataListeners.splice(0).forEach(stop => stop());
   closeWeek();
-  Object.assign(state, { role: null, isAdmin: false, config: null, savedConfig: null, schedule: null, lastLockState: null });
+  Object.assign(state, {
+    role: null, isAdmin: false, config: null, savedConfig: null, schedule: null,
+    lastLockState: null, lastPhase: null, checklistView: null, checklistAdmin: null, activeFlow: null, autoRollingWeek: null,
+    zaloOps: normalizeZaloOperations(DEFAULT_ZALO_OPERATIONS),
+  });
   $('#dashboard').hidden = true;
   $('#banner').textContent = '';
-  for (const id of ['form', 'my-review', 'roster', 'emp-schedule', 'admin-config', 'admin-account',
-    'admin-schedule', 'admin-archives', 'admin-staff', 'admin-performance']) {
-    $('#' + id).replaceChildren();
+  for (const id of ['form', 'my-review', 'roster', 'emp-schedule', 'checklist-workspace', 'checklist-submitted-list',
+    'late-30m-banner', 'admin-config', 'admin-account', 'admin-schedule', 'admin-checklists', 'admin-zalo',
+    'admin-archives', 'admin-staff', 'admin-performance']) {
+    $('#' + id)?.replaceChildren();
   }
 }
 
@@ -739,8 +978,60 @@ function applyConfig(config) {
   state.config = config;
   if (previous?.week !== config?.week) watchWeek(config?.week);
   if (state.isAdmin && (!previous || previous.week !== config?.week ||
-      previous.deadline !== config?.deadline || previous.per !== config?.per)) fillAdminForm();
+      previous.deadline !== config?.deadline || previous.per !== config?.per ||
+      JSON.stringify(previous.autoSchedule) !== JSON.stringify(config?.autoSchedule))) {
+    fillAdminForm();
+  }
   renderAll();
+  if (state.isAdmin) state.checklistAdmin?.refreshAlerts();
+}
+
+function flowFromHash(hash, isAdmin) {
+  if (isAdmin) {
+    if (hash === '#checklists-admin') return 'admin-checklist';
+    if (hash === '#performance') return 'admin-performance';
+    if (hash === '#zalo') return 'admin-zalo-flow';
+    if (hash === '#staff' || hash === '#account-card') return 'admin-staff';
+    if (['#management', '#history', '#status-card', '#weekly', '#review'].includes(hash)) return 'admin-schedule';
+    return null;
+  }
+  if (hash === '#checklist') return 'emp-checklist';
+  if (hash === '#checklist-submitted') return 'emp-history';
+  if (['#registration', '#weekly', '#status-card', '#review'].includes(hash)) return 'emp-schedule';
+  return null;
+}
+
+function setFlow(flowId) {
+  if (!state.role) return;
+  const fallback = state.isAdmin ? 'admin-schedule' : 'emp-schedule';
+  const nextFlow = flowId || state.activeFlow || fallback;
+  state.activeFlow = nextFlow;
+  const showAll = nextFlow === (state.isAdmin ? 'admin-all' : 'emp-all');
+
+  document.querySelectorAll('[data-flow-tab]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.flowTab === nextFlow);
+  });
+  document.querySelectorAll('[data-flow]').forEach(el => {
+    const flows = (el.dataset.flow || '').split(/\s+/).filter(Boolean);
+    const visible = showAll || flows.includes(nextFlow);
+    el.classList.toggle('flow-hidden', !visible);
+  });
+  if (nextFlow === 'admin-checklist' || nextFlow === 'admin-schedule') {
+    state.checklistAdmin?.refreshAlerts();
+  }
+}
+
+function syncNavTabs() {
+  if (!state.role) return;
+  const mapped = flowFromHash(location.hash, state.isAdmin);
+  if (mapped) {
+    setFlow(mapped);
+    if (location.hash) {
+      document.querySelector(location.hash)?.scrollIntoView?.({ block: 'start' });
+    }
+  } else {
+    setFlow(state.activeFlow || (state.isAdmin ? 'admin-schedule' : 'emp-schedule'));
+  }
 }
 
 function enter(role) {
@@ -749,19 +1040,66 @@ function enter(role) {
   state.isAdmin = role === 'admin';
   $('#dashboard').hidden = false;
   $('#loading').hidden = true;
-  $('#page-subtitle').textContent = state.isAdmin ? 'Quản lý · ' + state.email : 'Nhân viên · Lịch tuần và checklist';
+  $('#page-subtitle').textContent = state.isAdmin ? 'Quản lý · ' + state.email : 'Nhân viên · Lịch tuần & Checklist';
   document.querySelectorAll('[data-admin]').forEach(el => { el.hidden = !state.isAdmin; });
   document.querySelectorAll('[data-employee]').forEach(el => { el.hidden = state.isAdmin; });
+
+  dataListeners.push(api.watchZaloPublic(pub => {
+    state.zaloPublic = normalizeZaloPublic(pub);
+  }, () => {}));
+
   if (state.isAdmin) {
     buildAdminConfigUI();
     buildAccountUI();
-    dataListeners.push(mountWorkforce(api));
+    state.zaloOps = normalizeZaloOperations(DEFAULT_ZALO_OPERATIONS);
+    const workforce = mountWorkforce(api, () => ({
+      zaloPublic: state.zaloPublic,
+      zaloOps: state.zaloOps,
+    }));
+    const checklistAdmin = mountChecklistAdmin(api, () => ({
+      config: state.config,
+      schedule: state.schedule,
+      zaloPublic: state.zaloPublic,
+      zaloOps: state.zaloOps,
+      getPerformanceRows: () => workforce.getSummaryRows(),
+      getPerformanceMonth: () => workforce.getCurrentMonth(),
+    }));
+    state.checklistAdmin = checklistAdmin;
+    dataListeners.push(() => checklistAdmin.stop());
+    dataListeners.push(mountZaloView(
+      api,
+      () => ({
+        config: state.config,
+        schedule: state.schedule,
+        registrations: state.registrations || [],
+        templates: checklistAdmin.getTemplates(),
+        recentChecklists: checklistAdmin.getRecentSubmissions(),
+        zaloPublic: state.zaloPublic,
+        zaloOps: state.zaloOps,
+      }),
+      unlockedOps => {
+        state.zaloOps = unlockedOps ? normalizeZaloOperations(unlockedOps) : normalizeZaloOperations(DEFAULT_ZALO_OPERATIONS);
+      },
+    ));
+    dataListeners.push(workforce);
     $('#admin-archives').textContent = 'Đang tải lịch sử…';
     dataListeners.push(api.watchArchives(renderArchives, error => {
       $('#admin-archives').textContent = 'Không tải được lịch sử. Kiểm tra quyền quản trị và tải lại trang.';
       showError(error);
     }));
+  } else {
+    const clView = mountChecklistView(api, () => ({
+      uid: state.uid,
+      employeeName: state.editor?.name?.trim() || state.editor?.confirmed?.name || '',
+      employeeCode: state.editor?.employeeCode?.trim()?.toUpperCase() || state.editor?.confirmed?.employeeCode || '',
+      zaloPublic: state.zaloPublic,
+    }));
+    state.checklistView = clView;
+    dataListeners.push(() => clView.stop());
   }
+
+  setFlow(flowFromHash(location.hash, state.isAdmin) || (state.isAdmin ? 'admin-schedule' : 'emp-schedule'));
+
   dataListeners.push(api.watchState('config', config => {
     state.savedConfig = config;
     applyConfig(state.isAdmin ? config : registrationSettings(config));
@@ -776,12 +1114,19 @@ function enter(role) {
     receivedSchedule = true;
     state.schedule = schedule;
     renderEmployeeSchedule();
-    if (state.isAdmin) renderAdminSchedule();
+    if (state.isAdmin) {
+      renderAdminSchedule();
+      state.checklistAdmin?.refreshAlerts();
+    }
   }, showError));
 }
 
 export function initApp() {
   window.addEventListener('online', () => state.editor?.schedule());
+  window.addEventListener('hashchange', syncNavTabs);
+  document.querySelectorAll('[data-flow-tab]').forEach(btn => {
+    btn.addEventListener('click', () => setFlow(btn.dataset.flowTab));
+  });
   const connectionError = localTest
     ? 'Không kết nối được dịch vụ trên máy. Hãy mở scripts/start-local.cmd rồi tải lại trang.'
     : 'Không kết nối được dịch vụ đăng nhập. Kiểm tra kết nối rồi thử lại.';

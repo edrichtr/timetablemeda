@@ -21,13 +21,27 @@ export function sameCells(a, b) {
 }
 
 /**
- * Check if a config's deadline has passed (registration is locked).
+ * Determine current registration phase for a config.
+ * @param {Object} config
+ * @param {number} [now]
+ * @returns {'none'|'scheduled'|'open'|'closed'}
+ */
+export function registrationPhase(config, now = Date.now()) {
+  if (!config) return 'none';
+  if (config.locked === true) return 'closed';
+  if (config.forceOpen === true) return 'open';
+  if (Number.isFinite(config.opensAtMs) && now < config.opensAtMs) return 'scheduled';
+  if (now >= (config.deadlineMs ?? Date.parse(config.deadline))) return 'closed';
+  return 'open';
+}
+
+/**
+ * Check if registration is currently locked (either manually, before opensAtMs, or after deadline).
  * @param {Object} config
  * @returns {boolean}
  */
 export function isLocked(config, now = Date.now()) {
-  return !!config && (config.locked === true ||
-    (!config.forceOpen && now >= (config.deadlineMs ?? Date.parse(config.deadline))));
+  return !!config && registrationPhase(config, now) !== 'open';
 }
 
 /**

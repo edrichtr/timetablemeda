@@ -20,20 +20,6 @@
       <button type="button" id="tab-logout" class="nav-tab" hidden>Đăng xuất</button>
     </div>
   </header>
-  <nav class="employee-actions" id="employee-actions" aria-label="Công việc nhân viên" hidden>
-    <a class="btn btn-primary" href="#registration">Đăng ký ca</a>
-    <a class="btn btn-outline" href="#checklist">Checklist cuối ca</a>
-  </nav>
-  <section class="card" id="checklist" aria-labelledby="checklist-title" hidden>
-    <div class="card-header"><h2 id="checklist-title">Checklist cuối ca</h2></div>
-    <p id="checklist-status" role="status">Đang tải checklist…</p>
-    <iframe class="checklist-frame" id="checklist-frame" title="Google Form checklist cuối ca" loading="lazy" hidden></iframe>
-    <details id="checklist-fallback" hidden>
-      <summary>Không thấy biểu mẫu?</summary>
-      <p class="text-secondary">Nếu Google yêu cầu đăng nhập, dùng tài khoản đã được cấp quyền trả lời.</p>
-      <a class="btn btn-outline btn-sm" id="checklist-external" target="_blank" rel="noopener noreferrer">Mở biểu mẫu trong tab mới</a>
-    </details>
-  </section>
   <div id="banner" role="alert"></div>
   <p id="loading" role="status">Đang tải…</p>
   <section class="card login-card" id="login-view" hidden>
@@ -46,45 +32,75 @@
     </form>
   </section>
   <div id="dashboard" hidden>
-    <nav class="nav-tabs" aria-label="Điều hướng lịch làm việc">
-      <a class="nav-tab" href="#status-card">Tổng quan</a><a class="nav-tab" href="#weekly">Lịch tuần</a>
-      <a class="nav-tab" data-employee href="#registration">Đăng ký ca</a><a class="nav-tab" href="#review">Đăng ký đã gửi</a>
-      <a class="nav-tab" href="#management" data-admin hidden>Quản lý lịch</a><a class="nav-tab" href="#history" data-admin hidden>Lịch sử &amp; PDF</a>
-      <a class="nav-tab" href="#staff" data-admin hidden>Nhân viên</a><a class="nav-tab" href="#performance" data-admin hidden>Hiệu suất</a>
+    <nav class="employee-actions" id="employee-actions" data-employee aria-label="Công việc nhân viên" hidden>
+      <a class="btn btn-primary" href="#registration">🗓️ Đăng ký &amp; Lịch ca</a>
+      <a class="btn btn-outline" href="#checklist">✅ Làm Checklist ca</a>
     </nav>
-    <section class="card overview" id="status-card">
+    <nav class="nav-tabs" aria-label="Luồng làm việc">
+      <button type="button" class="nav-tab active" data-employee data-flow-tab="emp-schedule">🗓️ Đăng ký &amp; Lịch tuần</button>
+      <button type="button" class="nav-tab" data-employee data-flow-tab="emp-checklist">✅ Làm Checklist ca</button>
+      <button type="button" class="nav-tab" data-employee data-flow-tab="emp-history">📋 Đã nộp của tôi</button>
+      <button type="button" class="nav-tab" data-employee data-flow-tab="emp-all">Xem tất cả</button>
+      <button type="button" class="nav-tab active" data-admin data-flow-tab="admin-schedule" hidden>📅 Lịch &amp; Mở đơn</button>
+      <button type="button" class="nav-tab" data-admin data-flow-tab="admin-checklist" hidden>✅ Checklist &amp; Sheet</button>
+      <button type="button" class="nav-tab" data-admin data-flow-tab="admin-performance" hidden>📊 Hiệu suất</button>
+      <button type="button" class="nav-tab" data-admin data-flow-tab="admin-zalo-flow" hidden>🤖 Luồng Zalo</button>
+      <button type="button" class="nav-tab" data-admin data-flow-tab="admin-staff" hidden>👥 Nhân viên &amp; TK</button>
+      <button type="button" class="nav-tab" data-admin data-flow-tab="admin-all" hidden>Xem tất cả</button>
+    </nav>
+    <div id="late-30m-banner" data-admin data-flow="admin-schedule" hidden></div>
+    <section class="card overview" id="status-card" data-flow="emp-schedule admin-schedule">
       <div class="card-header"><h2>Tổng quan tuần</h2><span class="status-badge" id="status-badge">—</span></div>
       <div class="status-grid">
         <div class="status-item"><span class="status-label">Tuần làm việc</span><strong class="status-value" id="wk-range">—</strong></div>
-        <div class="status-item"><span class="status-label">Hạn chót · giờ Việt Nam</span><strong class="status-value" id="dl-text">—</strong></div>
-        <div class="status-item"><span class="status-label">Mốc chuyển tuần</span><strong class="status-value" id="next-reset">—</strong></div>
+        <div class="status-item"><span class="status-label">Hạn đóng đơn · giờ Việt Nam</span><strong class="status-value" id="dl-text">—</strong></div>
+        <div class="status-item"><span class="status-label">Lần mở đơn tự động kế tiếp</span><strong class="status-value" id="next-reset">—</strong></div>
         <div class="status-item" data-admin hidden><span class="status-label">Số người đăng ký</span><strong class="status-value" id="reg-count">—</strong></div>
       </div>
       <div id="timer"><div class="countdown">
-        <span><b id="cd-d">00</b> ngày</span><span><b id="cd-h">00</b> giờ</span>
-        <span><b id="cd-m">00</b> phút</span><span><b id="cd-s">00</b> giây</span>
+        <span class="countdown-unit"><b id="cd-d">00</b><i>ngày</i></span>
+        <span class="countdown-unit"><b id="cd-h">00</b><i>giờ</i></span>
+        <span class="countdown-unit"><b id="cd-m">00</b><i>phút</i></span>
+        <span class="countdown-unit"><b id="cd-s">00</b><i>giây</i></span>
       </div><p class="countdown-msg" id="cd-msg"></p></div>
     </section>
-    <section class="card" id="weekly"><div class="card-header"><h2>Lịch làm chung</h2></div><div id="emp-schedule"></div></section>
-    <section class="card" id="registration" data-employee><div class="card-header"><h2>Đăng ký ca của bạn</h2></div><p class="text-secondary">Nhập tên và chọn ca để tự động lưu. Khi dùng chung máy, sửa xong rồi bấm “Người tiếp theo” để đóng phiếu của bạn và mở phiếu mới.</p><div id="form"></div></section>
-    <section class="card" id="review"><div class="card-header"><h2>Đăng ký đã gửi</h2></div><div id="my-review" data-employee></div>
+    <section class="card" id="weekly" data-flow="emp-schedule admin-schedule"><div class="card-header"><h2>Lịch làm chung</h2></div><div id="emp-schedule"></div></section>
+    <section class="card" id="registration" data-employee data-flow="emp-schedule"><div class="card-header"><h2>Đăng ký ca của bạn</h2></div><p class="text-secondary">Nhập tên và chọn ca để tự động lưu. Khi dùng chung máy, sửa xong rồi bấm “Người tiếp theo” để đóng phiếu của bạn và mở phiếu mới.</p><div id="form"></div></section>
+    <section class="card" id="review" data-flow="emp-schedule admin-schedule"><div class="card-header"><h2>Đăng ký đã gửi</h2></div><div id="my-review" data-employee></div>
       <div data-admin hidden><h3 id="roster-title">Danh sách đăng ký</h3><div id="roster"></div></div>
     </section>
+    <section class="card" id="checklist" data-employee data-flow="emp-checklist" aria-labelledby="checklist-title">
+      <div class="card-header">
+        <h2 id="checklist-title">Checklist Vận hành &amp; Kiểm kê Mê Đá</h2>
+        <span class="status-badge open">Báo muộn &gt;30p · Tự báo Zalo</span>
+      </div>
+      <div id="checklist-workspace"></div>
+      <details id="checklist-fallback" hidden>
+        <summary>Mở Google Form checklist dự phòng</summary>
+        <p class="text-secondary">Dùng trong trường hợp quản lý yêu cầu biểu mẫu Google Form riêng.</p>
+        <a class="btn btn-outline btn-sm" id="checklist-external" target="_blank" rel="noopener noreferrer">Mở biểu mẫu trong tab mới</a>
+        <iframe class="checklist-frame" id="checklist-frame" title="Google Form checklist cuối ca" loading="lazy" hidden></iframe>
+      </details>
+    </section>
+    <section class="card" id="checklist-submitted" data-employee data-flow="emp-history">
+      <div class="card-header"><h2>Checklist bạn đã nộp hôm nay</h2></div>
+      <div id="checklist-submitted-list"></div>
+    </section>
     <div data-admin hidden>
-      <section class="card" id="management"><div class="card-header"><h2>Quản lý lịch</h2></div><div id="admin-config"></div>
+      <section class="card" id="management" data-flow="admin-schedule"><div class="card-header"><h2>Quản lý lịch &amp; Tự động mở/đóng đơn</h2></div><div id="admin-config"></div>
         <h3>Lịch tự động xếp &amp; công bố</h3><div id="admin-schedule"></div></section>
-      <section class="card" id="history"><div class="card-header"><h2>Lịch sử tuần trước</h2></div><div id="admin-archives"></div></section>
-      <section class="card" id="staff"><div class="card-header"><h2>Danh sách nhân viên</h2></div><div id="admin-staff"></div></section>
-      <section class="card" id="performance"><div class="card-header"><h2>Hiệu suất theo tháng</h2></div><div id="admin-performance"></div></section>
-      <section class="card"><div class="card-header"><h2>Tài khoản quản trị</h2></div><div id="admin-account"></div></section>
+      <section class="card" id="checklists-admin" data-flow="admin-checklist"><div class="card-header"><h2>Checklist, Cảnh báo 30p &amp; Google Sheet</h2></div><div id="admin-checklists"></div></section>
+      <section class="card" id="performance" data-flow="admin-performance"><div class="card-header"><h2>Đánh giá hiệu suất nhân viên</h2></div><div id="admin-performance"></div></section>
+      <section class="card" id="zalo" data-flow="admin-zalo-flow"><div class="card-header"><h2>Luồng thông báo Chatbot Zalo</h2></div><div id="admin-zalo"></div></section>
+      <section class="card" id="history" data-flow="admin-schedule"><div class="card-header"><h2>Lịch sử tuần trước</h2></div><div id="admin-archives"></div></section>
+      <section class="card" id="staff" data-flow="admin-staff"><div class="card-header"><h2>Danh sách nhân viên</h2></div><div id="admin-staff"></div></section>
+      <section class="card" id="account-card" data-flow="admin-staff"><div class="card-header"><h2>Tài khoản quản trị</h2></div><div id="admin-account"></div></section>
     </div>
   </div>
-  <footer class="app-footer">Mê Đá · Lịch nhân viên</footer>
+  <footer class="app-footer">Mê Đá · Lịch nhân viên &amp; Checklist</footer>
 </main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module">
-  import { initChecklist } from './js/checklist-view.js';
-  initChecklist();
   import('./js/app.js').then(({ initApp }) => initApp()).catch(() => {
     document.getElementById('loading').textContent = 'Không tải được ứng dụng. Vui lòng tải lại trang.';
   });

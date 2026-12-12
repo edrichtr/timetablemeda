@@ -3,8 +3,8 @@ import {
   inMemoryPersistence, updateCurrentUser,
   onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, signOut,
   updatePassword, verifyBeforeUpdateEmail, reauthenticateWithCredential, EmailAuthProvider,
-  getFirestore, doc, collection, query, where, orderBy, limit, startAfter, getDocs, getDocsFromServer, getDocFromServer, deleteDoc,
-  onSnapshot, runTransaction, serverTimestamp, changeCycle, registrationSettings,
+  getFirestore, doc, collection, query, where, orderBy, limit, startAfter, getDocs, getDocsFromServer, getDocFromServer,
+  setDoc, updateDoc, deleteDoc, onSnapshot, runTransaction, serverTimestamp, changeCycle, registrationSettings,
   connectAuthEmulator, connectFirestoreEmulator,
 } from './vendor/firebase.js';
 import { ADMIN_LOGIN_EMAIL, FIREBASE_CONFIG } from './constants.js';
@@ -49,6 +49,23 @@ const publicationDoc = week => doc(db, 'meda_publications', week);
 const staffDoc = code => doc(db, 'meda_staff', code);
 const byWeeks = (name, start, end) => query(collection(db, name), where('week', '>=', start), where('week', '<', end));
 const vietnamMidnight = date => Date.parse(date + 'T00:00:00+07:00');
+const vaultPayload = (config, updatedAt = Date.now()) => ({
+  apiType: config?.apiType || 'zalo-bot',
+  botToken: config?.botToken || '',
+  apiEndpoint: config?.apiEndpoint || '',
+  deliveryMode: config?.deliveryMode || 'direct-with-queue',
+  webhookUrl: config?.webhookUrl || '',
+  webhookSecret: config?.webhookSecret || '',
+  adminChatId: config?.adminChatId || '',
+  groupChatId: config?.groupChatId || '',
+  lastTestedAt: Number.isFinite(config?.lastTestedAt) ? config.lastTestedAt : null,
+  lastTestError: config?.lastTestError || '',
+  version: 1,
+  updatedAt,
+});
+
+const metaDoc = () => doc(db, 'meda_operations', 'zaloVaultMeta');
+const vaultDoc = docId => doc(db, 'zalo_vault', docId);
 const responsesPerPage = 20;
 const registrations = snap => snap.docs.map(d => cleanRegistration({ ...d.data(), id: d.id }));
 function listen(ref, next, error) {
@@ -133,13 +150,21 @@ export default {
     };
   },
   async performance({ firstWeek, firstDay, nextMonth }) {
-    const [checklists, registrations] = await Promise.all([
+    const [checklists, registrations, submissionsSnap] = await Promise.all([
       getDocs(byWeeks('meda_checklist_weeks', firstWeek, nextMonth)),
       getDocs(byWeeks('meda_registration_weeks', firstDay, nextMonth)),
+      getDocs(query(
+        collection(db, 'meda_checklist_submissions'),
+        where('submittedAt', '>=', vietnamMidnight(firstDay)),
+        where('submittedAt', '<', vietnamMidnight(nextMonth)),
+        orderBy('submittedAt', 'desc'),
+        limit(400),
+      )).catch(() => ({ docs: [] })),
     ]);
     return {
       checklists: checklists.docs.map(snapshot => snapshot.data()),
       registrations: registrations.docs.map(snapshot => snapshot.data()),
+      submissions: submissionsSnap.docs.map(snapshot => ({ ...snapshot.data(), id: snapshot.id })),
     };
   },
   watchArchives: (next, error) => listen(collection(db, 'meda_archive'),
@@ -151,4 +176,67 @@ export default {
     }
     return (archive.registrations || []).filter(r => !r.week || r.week === week);
   },
+  watchChecklistTemplates: (next, error) => listen(stateDoc('checklistTemplates'),
+    s => next(s.data()?.templates || null), error),
+  saveChecklistTemplates: templates => setDoc(stateDoc('checklistTemplates'), { templates, updatedAt: Date.now() }),
+  async submitWebChecklist(payload) {
+    const ref = doc(collection(db, 'meda_checklist_submissions'));
+    await setDoc(ref, payload);
+    return ref.id;
+  },
+  watchRecentChecklists: (next, error) => listen(
+    query(collection(db, 'meda_checklist_submissions'), orderBy('submittedAt', 'desc'), limit(120)),
+    snap => next(snap.docs.map(d => ({ ...d.data(), id: d.id }))),
+    error,
+  ),
+  watchSheetsConfig: (next, error) => listen(doc(db, 'meda_operations', 'sheets'), s => next(s.data() || null), error),
+  saveSheetsConfig: config => setDoc(doc(db, 'meda_operations', 'sheets'), { ...config, updatedAt: Date.now() }),
+  watchZaloPublic: (next, error) => listen(stateDoc('zaloPublic'), s => next(s.data() || null), error),
+  saveZaloPublic: config => setDoc(stateDoc('zaloPublic'), {
+    enabled: config?.enabled !== false,
+    botName: config?.botName || 'Mê Đá Bot',
+    siteUrl: config?.siteUrl || '',
+    events: config?.events || {},
+    updatedAt: Date.now(),
+  }),
+  async getZaloVault(docId) {
+    const snap = await getDocFromServer(vaultDoc(docId));
+    return { exists: snap.exists(), data: snap.exists() ? snap.data() : null };
+  },
+  async getZaloVaultMeta() {
+    const snap = await getDocFromServer(metaDoc());
+    return { exists: snap.exists(), data: snap.exists() ? snap.data() : null };
+  },
+  initZaloVault: (docId, config) => runTransaction(db, async tx => {
+    const meta = await tx.get(metaDoc());
+    if (meta.exists()) throw new Error('Khu vực Zalo đã được khởi tạo bằng mã bảo mật khác.');
+    const now = Date.now();
+    tx.set(vaultDoc(docId), vaultPayload(config, now));
+    tx.set(metaDoc(), { initialized: true, updatedAt: now });
+  }),
+  saveZaloVault: (docId, config) => setDoc(vaultDoc(docId), vaultPayload(config)),
+  rotateZaloVault: (oldDocId, newDocId, config) => runTransaction(db, async tx => {
+    const oldRef = vaultDoc(oldDocId);
+    const oldSnap = await tx.get(oldRef);
+    if (!oldSnap.exists()) throw new Error('Không tìm thấy dữ liệu Vault với mã bảo mật cũ.');
+    const now = Date.now();
+    tx.set(vaultDoc(newDocId), vaultPayload(config, now));
+    tx.delete(oldRef);
+    tx.set(metaDoc(), { initialized: true, updatedAt: now });
+  }),
+  watchZaloQueue: (next, error) => listen(
+    query(collection(db, 'meda_zalo_queue'), limit(50)),
+    snap => next(
+      snap.docs.map(d => ({ ...d.data(), id: d.id }))
+        .sort((a, b) => (b.createdAt || b.sentAt || b.nextAttemptAt || 0) - (a.createdAt || a.sentAt || a.nextAttemptAt || 0))
+    ),
+    error,
+  ),
+  async enqueueZaloMessage(entry, dedupId) {
+    const ref = dedupId ? doc(db, 'meda_zalo_queue', dedupId) : doc(collection(db, 'meda_zalo_queue'));
+    await setDoc(ref, entry);
+    return ref.id;
+  },
+  updateZaloQueueItem: (id, patch) => updateDoc(doc(db, 'meda_zalo_queue', id), patch),
+  deleteZaloQueueItem: id => deleteDoc(doc(db, 'meda_zalo_queue', id)),
 };

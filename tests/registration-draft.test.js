@@ -31,7 +31,7 @@ test('a failed write stays unsaved and a retry commits to the same employee reco
     if (offline) throw new Error('offline');
   } });
   draft.receive(null);
-  draft.edit('Đỗ Hà', { '6T2': true });
+  draft.edit('Đỗ Hà', { '4T2': true });
   assert.equal(await draft.flush(), false);
   assert.equal(draft.confirmed, null);
   assert.ok(draft.dirty && draft.error);

@@ -44,7 +44,7 @@ const fullName = 'Đặng Nguyễn Thảo Vy';
 const nextName = 'Trần Minh Khôi';
 const key = d => String(d).padStart(3, '0');
 const records = Array.from({ length: 147 }, (_, i) => {
-  const slot = (i % 7) + SHIFTS[Math.floor(i / 7) % 3][0];
+  const slot = (i % DAY_NAMES.length) + SHIFTS[Math.floor(i / DAY_NAMES.length) % 3][0];
   return { week: oldWeek, name: 'Đỗ Thị Ánh ' + key(i), id: key(i), slots: { [slot]: true }, ts: i + 1 };
 });
 const cells = {};
@@ -57,7 +57,7 @@ assert.equal((await db.doc('meda/config').get()).get('deadlineMs'), future);
 await db.doc('meda_archive/' + oldWeek).set(archive);
 await db.doc('meda_regs/legacy').set({ id: 'legacy', week: oldWeek, name: 'Hồ An', slots: { '0C': true }, ts: 1 });
 const legacyId = week + '_nguyen-ha';
-await db.doc('meda_regs/' + legacyId).set({ id: legacyId, week, name: 'Nguyễn Hà', slots: { '5T2': true }, ts: 2 });
+await db.doc('meda_regs/' + legacyId).set({ id: legacyId, week, name: 'Nguyễn Hà', slots: { '4T2': true }, ts: 2 });
 for (const role of ['employee', 'admin', 'unassigned', 'legacy']) {
   await accounts(server).createUser({ uid: role, email: role + '@meda.test', password });
   if (role !== 'unassigned') await db.doc('meda_roles/' + role).set(
@@ -95,7 +95,7 @@ await denied(setDoc(doc(staff, 'meda_roles/' + staffUid), { role: 'admin' }));
 await denied(updateDoc(doc(staff, 'meda/config'), { locked: true }));
 await denied(getDoc(doc(staff, 'meda_regs/' + legacyId)));
 const legacy = await client('legacy');
-await updateDoc(doc(legacy, 'meda_regs/' + legacyId), { owner: 'legacy', slots: { '5T2': true, '2C': true } });
+await updateDoc(doc(legacy, 'meda_regs/' + legacyId), { owner: 'legacy', slots: { '4T2': true, '2C': true } });
 assert.equal((await db.doc('meda_regs/' + legacyId).get()).get('ts'), 2);
 console.log('PASS membership, least-privilege access and legacy record ownership');
 
@@ -172,36 +172,33 @@ try {
   assert.equal(await emp.locator('#history').isVisible(), false);
   assert.equal(await emp.locator('#performance').isVisible(), false);
   assert.ok(await emp.locator('img.header-logo').evaluate(img => img.complete && img.naturalWidth === 960));
-  await emp.route('https://docs.google.com/forms/**', route =>
-    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>Checklist giả lập</h1>' }));
   await emp.locator('#employee-actions a[href="#checklist"]').click();
-  await emp.frameLocator('#checklist-frame').getByText('Checklist giả lập').waitFor();
-  assert.equal(await emp.locator('#checklist-external').getAttribute('href'), 'https://forms.gle/AKAbMHwniQSS1ptg9');
-  assert.match(await emp.locator('#checklist-frame').getAttribute('src'), /1FAIpQLSfVIlcPTrKjf4EWkSth-qwfevBXUHHTj-zSu2L90gkDoJGxTA\/viewform\?embedded=true$/);
+  await emp.locator('.checklist-card').first().waitFor();
   const currentForm = 'https://docs.google.com/forms/d/e/demo-responder/viewform?resourcekey=testing';
   await db.doc('meda/checklistForm').set({ url: currentForm });
   assert.equal((await getDoc(doc(guest, 'meda/checklistForm'))).get('url'), currentForm);
   await emp.reload();
-  await emp.frameLocator('#checklist-frame').getByText('Checklist giả lập').waitFor();
-  assert.equal(await emp.locator('#checklist-frame').getAttribute('src'), currentForm + '&embedded=true');
+  await emp.locator('#checklist-fallback').waitFor({ state: 'attached' });
+  assert.equal(await emp.locator('#checklist-external').getAttribute('href'), currentForm);
   await emp.locator('#employee-actions a[href="#registration"]').click();
-  await emp.locator('#checklist').waitFor({ state: 'hidden' });
+  await manager.locator('[data-flow-tab="admin-staff"]').click();
   for (const [code, name] of [['NV01', fullName], ['NV02', nextName]]) {
     await manager.locator('#staff-code').fill(code);
     await manager.locator('#staff-name').fill(name);
     await manager.locator('#admin-staff button[type=submit]').click();
     await textAppears(manager, '#admin-staff table', code);
   }
+  await manager.locator('[data-flow-tab="admin-schedule"]').click();
   await emp.locator('#emp-name').fill(fullName);
   await emp.locator('#emp-code').fill('nv01');
   await emp.locator('[data-k="0C"]').click();
-  await emp.locator('[data-k="6T2"]').click();
+  await emp.locator('[data-k="4T2"]').click();
   await textAppears(emp, '#selected-count', '2 ca');
   await textAppears(emp, '#save-status', 'Đã lưu');
   await textAppears(emp, '#my-review', fullName);
   await textAppears(manager, '#roster', fullName);
   await emp.reload();
-  await textAppears(emp, '#my-review', 'Chủ nhật');
+  await textAppears(emp, '#my-review', 'Thứ 6');
   await emp.locator('[data-k="1T1"]').click();
   await emp.reload(); // A pending local draft resumes even before its debounce fires.
   await textAppears(emp, '#my-review', 'Thứ 3');
@@ -266,7 +263,7 @@ try {
   const first = await submitted.ref.get();
   const second = (await db.collection('meda_regs').where('name', '==', nextName).get()).docs[0];
   assert.notEqual(second.get('owner'), first.get('owner'));
-  assert.deepEqual(first.get('slots'), { '0C': true, '6T2': true, '1T1': true, '2C': true, '4T1': true });
+  assert.deepEqual(first.get('slots'), { '0C': true, '4T2': true, '1T1': true, '2C': true, '4T1': true });
   assert.equal(first.get('ts').toMillis(), submitted.get('ts').toMillis());
   assert.deepEqual(second.get('slots'), { '3T2': true });
   await emp.reload();
@@ -328,6 +325,7 @@ try {
   const saved = await db.collection('meda_regs').where('week', '==', nextWeek).get();
   assert.equal(saved.size, 1);
   assert.equal(saved.docs[0].get('name'), fullName);
+  await adminAfter.locator('[data-flow-tab="admin-staff"]').click();
   await adminAfter.locator('#current-pass').fill(password);
   await adminAfter.locator('#new-pass').fill(updatedPassword);
   await adminAfter.locator('#admin-account button').click();
@@ -339,7 +337,7 @@ try {
   await adminAfter.locator('#admin-week').waitFor();
   await empAfter.context().close();
   // A stale publication left by the old week picker also survives cutover.
-  const oldPublication = { week: oldWeek, cells: { '6C': ['Lê Ánh'] }, at: 4 };
+  const oldPublication = { week: oldWeek, cells: { '4C': ['Lê Ánh'] }, at: 4 };
   await db.doc('meda/schedule').set(oldPublication);
   await changeCycle(db, { prepare: true });
   await changeCycle(db, { prepare: true });
@@ -413,10 +411,11 @@ async function checkOperations(manager) {
   assert.equal(closure.length, 1);
   assert.ok(closure[0].includes('Chưa đăng ký đúng hạn: ' + nextName + ' (NV02)'));
   await queueRegistration(restDb, registration.id);
-  await registration.update({ slots: { '0C': true, '5T1': true }, updatedAt: new Date() });
+  await registration.update({ slots: { '0C': true, '4T1': true }, updatedAt: new Date() });
   await pollRegistrations(restDb, deadline, deadline, Date.now());
   const queuedRegistration = (await messageRef(db, 'registration', registration.id).get()).get('parts').join('\n');
-  assert.match(queuedRegistration, /Thứ 7 2026-01-03: Ca 1 tối/);
+  assert.match(queuedRegistration, /Thứ 6 2026-01-02: Ca 1 tối/);
+  await manager.locator('[data-flow-tab="admin-performance"]').click();
   await manager.locator('#performance-month').fill('2025-12');
   await manager.getByRole('button', { name: 'Cập nhật', exact: true }).click();
   await textAppears(manager, '#admin-performance tr', '100%');

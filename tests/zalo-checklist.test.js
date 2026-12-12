@@ -1,0 +1,683 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import cycle from '../functions/cycle.js';
+import scheduling from '../functions/scheduling.js';
+import zalo from '../functions/zalo.js';
+import workforce from '../functions/workforce.js';
+import spark from '../scripts/spark-operations.cjs';
+import {
+  DEFAULT_CHECKLIST_TEMPLATES,
+  cloneDefaultTemplates,
+  normalizeTemplates,
+  assessWebAnswers,
+  extractStructuredFields,
+  buildAnswersList,
+  evaluateSubmissionTimeliness,
+  shiftStartMs,
+  shiftOpenDeadlineMs,
+  guessCurrentShift,
+  shiftDeadlineMs,
+  isLowStockWarning,
+} from '../js/checklist-templates.js';
+import {
+  DEFAULT_ZALO_PUBLIC,
+  DEFAULT_ZALO_API_ENDPOINT,
+  normalizeZaloOperations,
+  normalizeBotToken,
+  validateChatId,
+  resolveZaloBaseUrl,
+  resolveZaloEndpoint,
+  resolveGetUpdatesUrl,
+  resolveZaloRecipients,
+  parseZaloUpdatesPayload,
+  fetchZaloUpdatesViaProxy,
+  formatZaloMessage,
+  splitMessage,
+  dispatchZaloNotification,
+} from '../js/zalo-flow.js';
+import {
+  DAU_CA_HEADERS,
+  CUOI_CA_HEADERS,
+  PERFORMANCE_HEADERS,
+  submissionToDauCaRow,
+  submissionToCuoiCaRow,
+  performanceToSheetRow,
+  parseSheetId,
+  toCsvContent,
+  syncToGoogleSheetWebhook,
+} from '../js/sheets-export.js';
+import { monthRange, performanceSummaryRows } from '../js/workforce-report.js';
+import {
+  INITIAL_ZALO_VERIFY_HASH,
+  deriveVaultDocId,
+  deriveVerifyHash,
+  validateNewPasscode,
+  unlockZaloVault,
+  changeZaloVaultPasscode,
+} from '../js/zalo-vault.js';
+
+function createMemoryDb(seed = {}) {
+  const store = new Map(Object.entries(seed).map(([k, v]) => [k, structuredClone(v)]));
+  let seq = 0;
+  function makeSnap(ref, data) {
+    return {
+      ref,
+      id: ref.id,
+      exists: data !== undefined,
+      updateTime: { seconds: 1000, nanoseconds: 0, toMillis: () => 1000000 },
+      data: () => (data !== undefined ? structuredClone(data) : undefined),
+      get: field => data?.[field],
+    };
+  }
+  function makeRef(path) {
+    const id = path.split('/').pop();
+    return {
+      path,
+      id,
+      async get() {
+        return makeSnap(this, store.get(path));
+      },
+    };
+  }
+  function makeQuery(name, filters = []) {
+    return {
+      where(field, op, value) {
+        return makeQuery(name, [...filters, { field, op, value }]);
+      },
+      orderBy() { return this; },
+      limit() { return this; },
+      async get() {
+        const docs = [];
+        for (const [k, v] of store.entries()) {
+          if (!k.startsWith(name + '/')) continue;
+          const ok = filters.every(({ field, op, value }) => {
+            const cur = v?.[field];
+            if (op === '<=') return Number.isFinite(cur) && cur <= value;
+            if (op === '>=') return Number.isFinite(cur) && cur >= value;
+            if (op === '==') return cur === value;
+            return true;
+          });
+          if (ok) docs.push(makeSnap(makeRef(k), v));
+        }
+        return { docs, empty: docs.length === 0 };
+      },
+    };
+  }
+  return {
+    store,
+    doc: path => makeRef(path),
+    collection: name => ({
+      ...makeQuery(name),
+      doc: id => makeRef(name + '/' + (id || 'auto_' + (++seq))),
+    }),
+    async getAll(...refs) {
+      return Promise.all(refs.map(ref => ref.get()));
+    },
+    async runTransaction(apply) {
+      const writes = [];
+      const tx = {
+        get: target => target.get(),
+        getAll: (...refs) => Promise.all(refs.map(ref => ref.get())),
+        set: (ref, val) => writes.push(() => store.set(ref.path, structuredClone(val))),
+        create: (ref, val) => writes.push(() => {
+          if (store.has(ref.path)) throw new Error('already exists: ' + ref.path);
+          store.set(ref.path, structuredClone(val));
+        }),
+        update: (ref, fields) => writes.push(() => {
+          const prev = store.get(ref.path) || {};
+          store.set(ref.path, { ...prev, ...structuredClone(fields) });
+        }),
+        delete: ref => writes.push(() => store.delete(ref.path)),
+      };
+      const result = await apply(tx);
+      for (const w of writes) w();
+      return result;
+    },
+  };
+}
+
+test('Google Form checklist templates replicate Dau Ca and Cuoi Ca / Kiem Ke / Seeding accurately', () => {
+  assert.equal(DEFAULT_CHECKLIST_TEMPLATES.length, 2);
+  const [dauCa, cuoiCa] = cloneDefaultTemplates();
+  assert.equal(dauCa.id, 'dau_ca');
+  assert.equal(dauCa.dueMode, 'start+30m');
+  assert.equal(dauCa.items.filter(i => i.type === 'status').length, 6);
+  assert.equal(dauCa.items.filter(i => i.type === 'photo').length, 3);
+
+  assert.equal(cuoiCa.id, 'cuoi_ca');
+  assert.equal(cuoiCa.dueMode, 'end');
+  assert.equal(cuoiCa.items.filter(i => i.type === 'status').length, 5);
+  assert.ok(cuoiCa.items.some(i => i.fieldKey === 'lowStockAlert'));
+  assert.ok(cuoiCa.items.some(i => i.fieldKey === 'seedingCount' && i.type === 'number'));
+  assert.ok(cuoiCa.items.some(i => i.fieldKey === 'seedingChannels' && i.type === 'multi'));
+
+  const normalized = normalizeTemplates([
+    { id: 'bad id!', title: '  Ca đặc biệt  ', shifts: ['C', 'INVALID'], items: [{ label: 'Kiểm máy', type: 'status' }] },
+  ]);
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0].id, 'bad_id_');
+  assert.deepEqual(normalized[0].shifts, ['C']);
+  assert.equal(normalizeTemplates([]).length, 2);
+});
+
+test('30-minute open-shift rule marks on-time vs late and extracts structured fields', () => {
+  const start = shiftStartMs('2027-01-04', 'C');
+  const due = shiftOpenDeadlineMs('2027-01-04', 'C', 30);
+  assert.equal(start, Date.parse('2027-01-04T14:00:00+07:00'));
+  assert.equal(due, Date.parse('2027-01-04T14:30:00+07:00'));
+
+  assert.deepEqual(
+    evaluateSubmissionTimeliness({ reportType: 'dau_ca', date: '2027-01-04', shift: 'C', submittedAt: due }),
+    { dueAtMs: due, status: 'on-time', lateMinutes: 0 },
+  );
+  assert.deepEqual(
+    evaluateSubmissionTimeliness({ reportType: 'dau_ca', date: '2027-01-04', shift: 'C', submittedAt: due + 12 * 60000 }),
+    { dueAtMs: due, status: 'late', lateMinutes: 12 },
+  );
+
+  const [dauCa, cuoiCa] = cloneDefaultTemplates();
+  const dauCaValues = {
+    dc_1: { status: 'Đạt' },
+    dc_2: { status: 'Chưa hoàn thành', note: 'Quên bật đèn khu 2' },
+    dc_photo_room: { dataUrl: 'data:image/jpeg;base64,AAAA' },
+    dc_photo_counter: { note: 'Đã gửi Zalo' },
+  };
+  assert.deepEqual(assessWebAnswers(dauCa.items, dauCaValues), { completed: 3, incomplete: 2 });
+
+  const cuoiCaValues = {
+    cc_1: { status: 'Đạt' },
+    cc_alert: { value: 'Sữa đặc còn 1 hộp, Soda còn 2 lon' },
+    cc_seed_count: { value: '4' },
+    cc_seed_channels: { selected: ['Group Facebook', 'TikTok'] },
+    cc_seed_links: { value: 'https://facebook.com/post/1' },
+  };
+  const extracted = extractStructuredFields(cuoiCa, cuoiCaValues);
+  assert.equal(extracted.seedingCount, 4);
+  assert.equal(isLowStockWarning(extracted.lowStockAlert), true);
+  assert.equal(isLowStockWarning('Đầy đủ'), false);
+  const answers = buildAnswersList(cuoiCa, cuoiCaValues, 'Giao ca ổn');
+  assert.equal(answers.at(-1).label, 'Ghi chú chung cuối phiếu');
+
+  assert.equal(guessCurrentShift(new Date('2027-01-04T15:00:00+07:00')), 'C');
+  assert.equal(guessCurrentShift(new Date('2027-01-04T19:00:00+07:00')), 'T1');
+  assert.equal(guessCurrentShift(new Date('2027-01-04T21:00:00+07:00')), 'T2');
+  assert.equal(shiftDeadlineMs('2027-01-04', 'C'), Date.parse('2027-01-04T16:00:00+07:00'));
+});
+
+test('reviewMissingChecklists emits 30m overdue open alerts and skips employees who submitted on web', async () => {
+  const start = Date.parse('2027-01-04T00:00:00+07:00');
+  const shiftStart = Date.parse('2027-01-04T14:00:00+07:00');
+  const openCheckDue = shiftStart + 31 * 60000;
+  const roster = [
+    { code: 'NV01', name: 'Đỗ Hà', active: true },
+    { code: 'NV02', name: 'Minh An', active: true },
+  ];
+  const { items } = workforce.checklistItems('2027-01-04', {
+    '0C': [{ employeeCode: 'NV01', name: 'Đỗ Hà' }, { employeeCode: 'NV02', name: 'Minh An' }],
+  }, roster, {}, start);
+
+  const db = createMemoryDb({
+    'meda_operations/checklist': { formId: 'f1', activatedAt: start, matchingEnabled: true },
+    'meda_checklist_weeks/2027-01-04': {
+      week: '2027-01-04',
+      items,
+      nextCheckAt: workforce.nextCheckAt(items, start),
+      nextOpenCheckAt: workforce.nextOpenCheckAt(items, start),
+    },
+    'meda_checklist_submissions/web_1': {
+      reportType: 'dau_ca',
+      employee: 'Đỗ Hà',
+      matchedCode: 'NV01',
+      date: '2027-01-04',
+      shift: 'C',
+      submittedAt: shiftStart + 10 * 60000,
+    },
+  });
+
+  await workforce.reviewMissingChecklists(db, openCheckDue);
+  const queueMsgs = [...db.store.entries()]
+    .filter(([k]) => k.startsWith('meda_zalo_queue/'))
+    .map(([, v]) => v);
+  assert.equal(queueMsgs.length, 1);
+  assert.match(queueMsgs[0].fullText, /ĐẦU CA muộn quá 30 phút/);
+  assert.match(queueMsgs[0].fullText, /Minh An \(NV02\)/);
+  assert.doesNotMatch(queueMsgs[0].fullText, /NV01/);
+});
+
+test('Google Sheet row formatters, CSV builder, and performance scoring work together', () => {
+  assert.equal(parseSheetId('https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz_12345/edit#gid=0'), '1AbCdEfGhIjKlMnOpQrStUvWxYz_12345');
+  assert.equal(parseSheetId('invalid'), null);
+
+  const month = '2027-01';
+  const range = monthRange(month);
+  const staff = [
+    { code: 'NV01', name: 'Đỗ Hà', active: true },
+    { code: 'NV02', name: 'Minh An', active: true },
+  ];
+  const submissions = [
+    {
+      id: 'sub1',
+      reportType: 'dau_ca',
+      employee: 'Đỗ Hà',
+      matchedCode: 'NV01',
+      date: '2027-01-04',
+      shift: 'C',
+      submittedAt: Date.parse('2027-01-04T14:40:00+07:00'),
+      status: 'late',
+      lateMinutes: 10,
+      assessment: { completed: 9, incomplete: 0 },
+      structured: { openCheckin: 'Đạt' },
+      photos: [{ label: 'Phòng học', dataUrl: 'https://drive.google.com/open?id=abc' }],
+    },
+    {
+      id: 'sub2',
+      reportType: 'cuoi_ca',
+      employee: 'Minh An',
+      matchedCode: 'NV02',
+      date: '2027-01-04',
+      shift: 'C',
+      submittedAt: Date.parse('2027-01-04T15:55:00+07:00'),
+      status: 'on-time',
+      seedingCount: 5,
+      lowStockAlert: 'Soda còn 2 lon',
+      assessment: { completed: 6, incomplete: 0 },
+      structured: { waterStock: 'Soda: 2 lon', seedingChannels: ['TikTok'], seedingLinks: 'https://tiktok.com/1' },
+    },
+  ];
+  const dauRow = submissionToDauCaRow(submissions[0]);
+  assert.equal(dauRow.length, DAU_CA_HEADERS.length);
+  assert.match(dauRow[6], /Muộn quá 30p/);
+  const cuoiRow = submissionToCuoiCaRow(submissions[1]);
+  assert.equal(cuoiRow.length, CUOI_CA_HEADERS.length);
+  assert.equal(cuoiRow[19], 5);
+
+  const summary = performanceSummaryRows(staff, { checklists: [], registrations: [], submissions }, range, null);
+  const ha = summary.find(r => r.code === 'NV01');
+  const an = summary.find(r => r.code === 'NV02');
+  assert.equal(ha.openLate, 1);
+  assert.equal(ha.totalLateMinutes, 10);
+  assert.equal(ha.score, 72);
+  assert.equal(ha.grade, 'Cần cải thiện'); // (0.5 * 50 + 1.0 * 40) / 0.9 = 72
+  assert.equal(an.seedingCount, 5);
+  assert.equal(an.score, 100);
+  assert.equal(an.grade, 'Xuất sắc');
+
+  const perfRow = performanceToSheetRow(month, an);
+  assert.equal(perfRow.length, PERFORMANCE_HEADERS.length);
+  const csv = toCsvContent(PERFORMANCE_HEADERS, [perfRow]);
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.match(csv, /Minh An/);
+});
+
+test('Zalo flow formats all event types, chunks safely, and handles queue/webhook dispatch', async () => {
+  const pub = { ...DEFAULT_ZALO_PUBLIC, siteUrl: 'https://meda.example/' };
+  const opened = formatZaloMessage('window-opened', {
+    week: '2027-01-04',
+    opensAt: Date.parse('2027-01-02T00:00:00+07:00'),
+    deadline: Date.parse('2027-01-04T00:00:00+07:00'),
+    per: 2,
+  }, pub);
+  assert.match(opened, /MỞ ĐƠN ĐĂNG KÝ/);
+  assert.match(opened, /2027-01-04/);
+
+  const checklistMsg = formatZaloMessage('checklist', {
+    templateTitle: 'Báo cáo ĐẦU CA',
+    reportType: 'dau_ca',
+    employee: 'Minh An',
+    matchedCode: 'NV03',
+    date: '2027-01-04',
+    shift: 'T2',
+    submittedAt: Date.parse('2027-01-04T20:45:00+07:00'),
+    status: 'late',
+    lateMinutes: 15,
+    assessment: { completed: 8, incomplete: 1 },
+    photos: [{ label: 'Quầy' }],
+    answers: [{ label: 'Check-in', value: 'Đạt' }],
+  }, pub);
+  assert.match(checklistMsg, /MUỘN QUÁ 30 PHÚT \(\+15p\)/);
+  assert.match(checklistMsg, /1 ảnh chụp thực tế/);
+
+  const longParts = splitMessage('Dòng kiểm tra Zalo.\n'.repeat(250));
+  assert.ok(longParts.length > 1);
+  assert.ok(longParts.every(p => p.length <= 2000));
+
+  const queued = [];
+  const mockApi = {
+    enqueueZaloMessage: async (entry, dedupId) => {
+      queued.push({ entry, dedupId });
+      return dedupId || 'doc-1';
+    },
+    updateZaloQueueItem: async () => {},
+  };
+
+  const disabledRes = await dispatchZaloNotification(mockApi, {
+    eventType: 'checklist',
+    text: checklistMsg,
+    publicConfig: { ...pub, events: { ...pub.events, checklistSubmitted: false } },
+  });
+  assert.equal(disabledRes.skipped, true);
+  assert.equal(queued.length, 0);
+
+  const queuedRes = await dispatchZaloNotification(mockApi, {
+    eventType: 'checklist',
+    target: 'admin',
+    title: 'Báo cáo ĐẦU CA',
+    text: checklistMsg,
+    dedupId: 'cl_1',
+    owner: 'uid-1',
+    publicConfig: pub,
+  });
+  assert.equal(queuedRes.queued, true);
+  assert.equal(queuedRes.docId, 'cl_1');
+
+  const serverEntry = zalo.queueEntry('Xin chào', 1000, { eventType: 'window-opened', target: 'both', title: 'Mở đơn' });
+  assert.equal(serverEntry.status, 'queued');
+  assert.equal(serverEntry.eventType, 'window-opened');
+});
+
+test('workweek covers Monday through Friday and Zalo API + Chat ID helpers resolve and dispatch', async () => {
+  assert.deepEqual(scheduling.DAY_NAMES, ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6']);
+  const { result } = scheduling.buildSchedule([{ id: 'r1', name: 'An', slots: { '0C': true, '4T2': true }, ts: 1 }], 2);
+  assert.equal(result.length, 5);
+  assert.equal(result[4][2][0].name, 'An');
+
+  // After Friday 23:59:59 -> Saturday 00:00 opens next week automatically
+  const friEnd = new Date('2027-01-01T23:59:59+07:00');
+  const satStart = new Date('2027-01-02T00:00:00+07:00');
+  assert.equal(cycle.activeMonday(friEnd), '2026-12-28');
+  assert.equal(cycle.activeMonday(satStart), '2027-01-04');
+
+  // Zalo API token, endpoint & Chat ID resolution
+  const ops = normalizeZaloOperations({
+    apiType: 'zalo-bot',
+    botToken: '12345:TokenABC',
+    apiEndpoint: DEFAULT_ZALO_API_ENDPOINT,
+    adminChatId: 'chat_admin_99',
+    groupChatId: 'chat_group_88',
+  });
+  assert.equal(
+    resolveZaloEndpoint(ops.apiEndpoint, ops.botToken),
+    'https://bot-api.zaloplatforms.com/bot12345:TokenABC/sendMessage',
+  );
+  assert.equal(
+    resolveGetUpdatesUrl(ops.apiEndpoint, ops.botToken),
+    'https://bot-api.zaloplatforms.com/bot12345:TokenABC/getUpdates',
+  );
+  assert.deepEqual(resolveZaloRecipients(ops, 'both'), ['chat_admin_99', 'chat_group_88']);
+
+  // Direct API delivery using mocked global fetch
+  const fetchCalls = [];
+  const updates = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  try {
+    const res = await dispatchZaloNotification({
+      enqueueZaloMessage: async () => 'z_direct_1',
+      updateZaloQueueItem: async (id, patch) => updates.push({ id, patch }),
+    }, {
+      eventType: 'test',
+      target: 'both',
+      text: 'Xin chào Zalo',
+      isAdmin: true,
+      manual: true,
+      publicConfig: DEFAULT_ZALO_PUBLIC,
+      opsConfig: ops,
+    });
+    assert.equal(res.delivered, true);
+    assert.equal(res.mode, 'direct-api');
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls[0].url, 'https://bot-api.zaloplatforms.com/bot12345:TokenABC/sendMessage');
+    assert.equal(fetchCalls[0].body.chat_id, 'chat_admin_99');
+    assert.equal(fetchCalls[1].body.chat_id, 'chat_group_88');
+    assert.equal(updates[0].patch.status, 'sent');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('changeCycle supports admin autoSchedule edits, applyToCurrent, and worker rollover notifications', async () => {
+  const week1 = '2027-01-04';
+  const db = createMemoryDb({
+    'meda/config': cycle.defaultSettings(week1, 2),
+  });
+
+  await cycle.changeCycle(db, {
+    expectedWeek: week1,
+    autoSchedule: { enabled: true, openDay: 5, openTime: '19:00', closeDay: 1, closeTime: '09:00' },
+    applyToCurrent: true,
+  });
+  const afterEdit = db.store.get('meda/config');
+  assert.equal(afterEdit.opensAtMs, Date.parse('2027-01-01T19:00:00+07:00'));
+  assert.equal(afterEdit.deadlineMs, Date.parse('2027-01-04T09:00:00+07:00'));
+  assert.equal(afterEdit.nextCycle.week, '2027-01-11');
+
+  await cycle.changeCycle(db, {
+    expectedWeek: week1,
+    autoSchedule: { enabled: false, openDay: 5, openTime: '19:00', closeDay: 1, closeTime: '09:00' },
+  });
+  const satAfter = Date.parse('2027-01-09T10:00:00+07:00');
+  await spark.maintainRegistrationWindow(db, satAfter, null);
+  assert.equal(db.store.get('meda/config').week, week1);
+
+  await cycle.changeCycle(db, {
+    expectedWeek: week1,
+    autoSchedule: { enabled: true, openDay: 6, openTime: '00:00', closeDay: 1, closeTime: '00:00' },
+  });
+  const result = await spark.maintainRegistrationWindow(db, satAfter, null);
+  assert.equal(result.config.week, '2027-01-11');
+  const queueDocs = [...db.store.entries()].filter(([k]) => k.startsWith('meda_zalo_queue/')).map(([, v]) => v);
+  assert.ok(queueDocs.some(d => d.eventType === 'window-opened' && d.target === 'both' && d.status === 'queued'));
+
+  const sentList = [];
+  const docPath = [...db.store.keys()].find(k => k.startsWith('meda_zalo_queue/'));
+  await zalo.deliverMessage(db, db.doc(docPath), async (text, entry) => {
+    sentList.push({ text, target: entry.target });
+  }, satAfter + 1000);
+  assert.equal(sentList.length, 1);
+  assert.equal(db.store.get(docPath).status, 'sent');
+});
+
+test('Zalo URL normalization, Chat ID validation, update parsing, and text/plain proxy calls', async () => {
+  assert.equal(normalizeBotToken('bot12345:AbCd'), '12345:AbCd');
+  assert.equal(normalizeBotToken(' 12345:AbCd '), '12345:AbCd');
+
+  // Template with {TOKEN}, full URL, duplicate slashes, and duplicate /botbot prefix
+  assert.equal(
+    resolveZaloBaseUrl('https://bot-api.zaloplatforms.com//bot{TOKEN}//sendMessage/', 'bot999:XYZ'),
+    'https://bot-api.zaloplatforms.com/bot999:XYZ',
+  );
+  assert.equal(
+    resolveZaloEndpoint('https://bot-api.zaloplatforms.com/botbot999:XYZ/getUpdates/', ''),
+    'https://bot-api.zaloplatforms.com/bot999:XYZ/sendMessage',
+  );
+  assert.equal(
+    resolveGetUpdatesUrl('https://bot-api.zaloplatforms.com/bot999:XYZ/', ''),
+    'https://bot-api.zaloplatforms.com/bot999:XYZ/getUpdates',
+  );
+  assert.equal(resolveZaloEndpoint(DEFAULT_ZALO_API_ENDPOINT, ''), null);
+  assert.equal(resolveZaloEndpoint('https://my-hook.example.com/notify//', ''), 'https://my-hook.example.com/notify/');
+
+  // Reject autofill/invalid chat IDs and accept valid Zalo chat IDs
+  assert.equal(validateChatId('').valid, false);
+  assert.equal(validateChatId('admin').valid, false);
+  assert.equal(validateChatId('ADMIN').valid, false);
+  assert.equal(validateChatId('user').valid, false);
+  assert.equal(validateChatId('bad id with spaces').valid, false);
+  assert.equal(validateChatId('4a8b9c12d3e4').valid, true);
+  assert.deepEqual(resolveZaloRecipients({ adminChatId: 'admin', groupChatId: 'grp_99' }, 'both'), ['grp_99']);
+
+  // Parse both single-object result and array result and proxy chats
+  const singleObjChats = parseZaloUpdatesPayload({
+    ok: true,
+    result: {
+      message: {
+        chat: { id: 'u_101', chat_type: 'PRIVATE' },
+        from: { id: 'u_101', display_name: 'Quản lý Huy' },
+        text: 'hello bot',
+      },
+    },
+  });
+  assert.deepEqual(singleObjChats, [
+    { id: 'u_101', name: 'Quản lý Huy', type: 'private', lastText: 'hello bot' },
+  ]);
+
+  const arrayChats = parseZaloUpdatesPayload({
+    ok: true,
+    result: [
+      { message: { chat: { id: 'u_101', chat_type: 'PRIVATE' }, from: { display_name: 'Huy' }, text: 'hi' } },
+      { message: { chat: { id: 'g_202', chat_type: 'GROUP', title: 'Nhóm Mê Đá' }, text: 'lịch tuần' } },
+      { message: { chat: { id: 'u_101', chat_type: 'PRIVATE' }, from: { display_name: 'Huy' }, text: 'hi 2' } },
+    ],
+  });
+  assert.equal(arrayChats.length, 2);
+  assert.deepEqual(arrayChats[1], { id: 'g_202', name: 'Nhóm Mê Đá', type: 'group', lastText: 'lịch tuần' });
+
+  // Verify text/plain;charset=utf-8 header for getUpdates, sendMessage, and sync-sheet proxy calls
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+    if (calls.length === 1) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true, status: 200, data: { chats: arrayChats, source: 'getUpdates' }, error: null }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true, status: 200, data: { sentParts: 1 }, error: null }),
+      json: async () => ({ ok: true, added: 0 }),
+    };
+  };
+  try {
+    const proxyRes = await fetchZaloUpdatesViaProxy({
+      webhookUrl: 'https://script.google.com/macros/s/demo-deploy/exec',
+      apiEndpoint: DEFAULT_ZALO_API_ENDPOINT,
+      botToken: 'bot999:XYZ',
+    });
+    assert.equal(proxyRes.ok, true);
+    assert.equal(proxyRes.chats.length, 2);
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].headers['Content-Type'], 'text/plain;charset=utf-8');
+    assert.equal(calls[0].body.action, 'getUpdates');
+    assert.equal(calls[0].body.botToken, '999:XYZ');
+
+    const sendRes = await dispatchZaloNotification({
+      enqueueZaloMessage: async () => 'proxy_doc_1',
+      updateZaloQueueItem: async () => {},
+    }, {
+      eventType: 'test',
+      target: 'admin',
+      text: 'Kiểm tra proxy',
+      isAdmin: true,
+      manual: true,
+      publicConfig: DEFAULT_ZALO_PUBLIC,
+      opsConfig: {
+        apiType: 'zalo-bot',
+        deliveryMode: 'direct-with-queue',
+        webhookUrl: 'https://script.google.com/macros/s/demo-deploy/exec',
+        botToken: 'bot999:XYZ',
+        adminChatId: 'u_101',
+      },
+    });
+    assert.equal(sendRes.delivered, true);
+    assert.equal(sendRes.mode, 'webhook');
+    assert.equal(calls[1].headers['Content-Type'], 'text/plain;charset=utf-8');
+    assert.equal(calls[1].body.action, 'sendMessage');
+    assert.equal(calls[1].body.chat_id, 'u_101');
+
+    await syncToGoogleSheetWebhook('https://script.google.com/macros/s/demo-deploy/exec', '', {
+      sheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz_12345',
+      month: '2027-01',
+      submissions: [],
+      performanceRows: [],
+    });
+    assert.equal(calls[2].headers['Content-Type'], 'text/plain;charset=utf-8');
+    assert.equal(calls[2].body.action, 'sync-sheet');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Zalo SHA-256 vault initializes securely, blocks wrong passcodes, and rotates config without data loss', async () => {
+  assert.match(INITIAL_ZALO_VERIFY_HASH, /^[a-f0-9]{64}$/);
+  const demoCode = 'DemoVaultPass_99';
+  const [docId, verifyHash] = await Promise.all([deriveVaultDocId(demoCode), deriveVerifyHash(demoCode)]);
+  assert.match(docId, /^[a-f0-9]{64}$/);
+  assert.match(verifyHash, /^[a-f0-9]{64}$/);
+  assert.notEqual(docId, verifyHash);
+
+  assert.equal(validateNewPasscode('short').valid, false);
+  assert.equal(validateNewPasscode('has space 123').valid, false);
+  assert.equal(validateNewPasscode('ValidPass_123').valid, true);
+
+  const vaultStore = new Map();
+  let metaDoc = null;
+  const mockApi = {
+    getZaloVault: async id => ({ exists: vaultStore.has(id), data: vaultStore.get(id) || null }),
+    getZaloVaultMeta: async () => ({ exists: Boolean(metaDoc), data: metaDoc }),
+    initZaloVault: async (id, ops) => {
+      if (metaDoc) throw new Error('already initialized');
+      vaultStore.set(id, structuredClone(ops));
+      metaDoc = { initialized: true, updatedAt: Date.now() };
+    },
+    saveZaloVault: async (id, ops) => {
+      vaultStore.set(id, structuredClone(ops));
+    },
+    rotateZaloVault: async (oldId, newId, ops) => {
+      assert.equal(vaultStore.has(oldId), true);
+      vaultStore.delete(oldId);
+      vaultStore.set(newId, structuredClone(ops));
+    },
+  };
+
+  // Wrong code before init is rejected
+  const badInit = await unlockZaloVault(mockApi, 'WrongPasscode_123', verifyHash);
+  assert.equal(badInit.ok, false);
+  assert.equal(vaultStore.size, 0);
+
+  // Correct initial code initializes empty vault (no hardcoded tokens/IDs)
+  const firstUnlock = await unlockZaloVault(mockApi, demoCode, verifyHash);
+  assert.equal(firstUnlock.ok, true);
+  assert.equal(firstUnlock.initialized, true);
+  assert.equal(firstUnlock.ops.botToken, '');
+  assert.equal(firstUnlock.ops.adminChatId, '');
+
+  // Save bot settings under docId
+  const savedOps = normalizeZaloOperations({ botToken: '777:LiveBot', adminChatId: 'adm_88', groupChatId: 'grp_99' });
+  await mockApi.saveZaloVault(firstUnlock.docId, savedOps);
+
+  // Rotate passcode -> moves settings to new hash and invalidates old code
+  const newCode = 'RotatedVaultPass_88';
+  const wrongRotate = await changeZaloVaultPasscode(mockApi, {
+    currentPasscode: 'WrongOldCode',
+    currentDocId: firstUnlock.docId,
+    newPasscode: newCode,
+    ops: savedOps,
+  });
+  assert.equal(wrongRotate.ok, false);
+
+  const okRotate = await changeZaloVaultPasscode(mockApi, {
+    currentPasscode: demoCode,
+    currentDocId: firstUnlock.docId,
+    newPasscode: newCode,
+    ops: savedOps,
+  });
+  assert.equal(okRotate.ok, true);
+  assert.notEqual(okRotate.docId, firstUnlock.docId);
+
+  // Old passcode now fails even with initial verifyHash because metaDoc is initialized
+  const oldUnlock = await unlockZaloVault(mockApi, demoCode, verifyHash);
+  assert.equal(oldUnlock.ok, false);
+
+  // New passcode unlocks and preserves bot settings
+  const newUnlock = await unlockZaloVault(mockApi, newCode, verifyHash);
+  assert.equal(newUnlock.ok, true);
+  assert.equal(newUnlock.ops.botToken, '777:LiveBot');
+  assert.equal(newUnlock.ops.adminChatId, 'adm_88');
+});

@@ -1,7 +1,8 @@
 import { SHIFTS } from './vendor/scheduling.js';
 import { h, fmtDateTime } from './utils.js';
+import { isSafePhotoUrl } from './checklist-templates.js';
 
-const statuses = { 'on-time': 'Đúng hạn', late: 'Nộp muộn', unmatched: 'Chưa ghép ca' };
+const statuses = { 'on-time': 'Đúng hạn', late: 'Nộp muộn', unmatched: 'Chưa ghép ca', submitted: 'Đã nộp' };
 const driveFile = /^https:\/\/drive\.google\.com\/open\?id=[A-Za-z0-9_-]+$/;
 
 function answerContent(answer) {
@@ -25,10 +26,21 @@ function responseDetails(response) {
   const shift = SHIFTS.find(([code]) => code === response.shift)?.[1] || response.shift;
   const completed = response.assessment?.completed ?? 0;
   const incomplete = response.assessment?.incomplete ?? 0;
+  const titlePrefix = response.templateTitle ? response.templateTitle + ' · ' : '';
+  const statusText = response.reportType === 'dau_ca' && response.status === 'late'
+    ? 'Muộn quá 30p (+' + (response.lateMinutes || 1) + 'p)'
+    : (statuses[response.status] || 'Đã nhận');
+  const photos = Array.isArray(response.photos) ? response.photos.filter(p => isSafePhotoUrl(p?.dataUrl)) : [];
   return h('details', { class: 'checklist-response' },
-    h('summary', {}, who + ' · ' + fmtDateTime(response.submittedAt) + ' · ' + (statuses[response.status] || 'Đã nhận')),
+    h('summary', {}, titlePrefix + who + ' · ' + fmtDateTime(response.submittedAt) + ' · ' + statusText),
     h('p', { class: 'text-secondary' }, [response.date, shift && 'Ca ' + shift, 'Giờ Việt Nam'].filter(Boolean).join(' · ')),
     completed + incomplete > 0 && h('p', {}, completed + ' mục đạt · ' + incomplete + ' mục chưa đạt'),
+    photos.length > 0 && h('div', { class: 'photo-thumbs' }, photos.map(p =>
+      h('figure', { class: 'photo-thumb' },
+        h('img', { src: p.dataUrl, alt: p.label || 'Ảnh checklist', loading: 'lazy' }),
+        h('figcaption', {}, p.label || 'Ảnh chụp'),
+      )
+    )),
     h('dl', { class: 'checklist-answers' }, (response.answers || []).flatMap(answer => [
       h('dt', {}, answer.label), h('dd', {}, answerContent(answer)),
     ])),

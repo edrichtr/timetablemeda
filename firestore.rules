@@ -13,11 +13,14 @@ service cloud.firestore {
     function registrationConfig() {
       let current = config();
       let next = current.get('nextCycle', {});
-      return 'opensAtMs' in next && request.time.toMillis() >= next.opensAtMs ? next : current;
+      let auto = current.get('autoSchedule', {});
+      return auto.get('enabled', true) && 'opensAtMs' in next && request.time.toMillis() >= next.opensAtMs ? next : current;
     }
     function open(c) {
       return !c.get('locked', false) &&
-        (c.get('forceOpen', false) || request.time.toMillis() < c.deadlineMs);
+        (c.get('forceOpen', false) ||
+          ((!('opensAtMs' in c) || request.time.toMillis() >= c.opensAtMs) &&
+           request.time.toMillis() < c.deadlineMs));
     }
     match /meda_roles/{uid} {
       allow get: if request.auth != null && !anonymousEmployee() && request.auth.uid == uid;
@@ -29,6 +32,15 @@ service cloud.firestore {
     }
     match /meda/checklistForm {
       allow get: if true;
+    }
+    match /meda/checklistTemplates {
+      allow get: if true;
+      allow create, update: if admin() && request.resource.data.templates is list;
+    }
+    match /meda/zaloPublic {
+      allow get: if member();
+      allow create, update: if admin() &&
+        request.resource.data.keys().hasOnly(['enabled', 'botName', 'siteUrl', 'events', 'updatedAt']);
     }
     match /meda/{marker} {
       allow create, update: if admin() && marker in ['cycle', 'lastReset'];
@@ -57,7 +69,7 @@ service cloud.firestore {
           (!('employeeCode' in r) || (r.employeeCode is string && r.employeeCode.matches('^[A-Z0-9][A-Z0-9_-]{0,23}$'))) &&
           r.slots is map && r.slots.size() > 0 && r.slots.values().toSet().hasOnly([true]) &&
           r.slots.keys().hasOnly(['0C','0T1','0T2','1C','1T1','1T2','2C','2T1','2T2',
-                                  '3C','3T1','3T2','4C','4T1','4T2','5C','5T1','5T2','6C','6T1','6T2']);
+                                  '3C','3T1','3T2','4C','4T1','4T2']);
       }
       allow get: if admin() || (member() && ownId(registrationConfig().week) &&
         (!exists(/databases/$(database)/documents/meda_regs/$(id)) || ownsRecord()));
@@ -92,17 +104,94 @@ service cloud.firestore {
       allow delete: if admin() && config().week == week &&
         !existsAfter(/databases/$(database)/documents/meda/schedule);
     }
+    function validWebChecklist() {
+      let r = request.resource.data;
+      return r.source == 'web' &&
+        r.owner == request.auth.uid &&
+        r.keys().hasOnly([
+          'source', 'owner', 'templateId', 'templateTitle', 'reportType',
+          'employee', 'matchedCode', 'date', 'shift', 'submittedAt', 'receivedAt',
+          'dueAtMs', 'lateMinutes', 'status', 'assessment', 'seedingCount',
+          'lowStockAlert', 'photos', 'structured', 'answers'
+        ]) &&
+        r.templateId is string && r.templateId.size() > 0 && r.templateId.size() <= 64 &&
+        r.templateTitle is string && r.templateTitle.size() > 0 && r.templateTitle.size() <= 140 &&
+        (!('reportType' in r) || r.reportType in ['dau_ca', 'cuoi_ca', 'custom']) &&
+        r.employee is string && r.employee.size() > 0 && r.employee.size() <= 60 &&
+        (r.matchedCode == null || (r.matchedCode is string && r.matchedCode.matches('^[A-Z0-9][A-Z0-9_-]{0,23}$'))) &&
+        r.date is string && r.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        r.shift in ['C', 'T1', 'T2'] &&
+        r.submittedAt is int && r.receivedAt is int &&
+        (!('dueAtMs' in r) || r.dueAtMs == null || r.dueAtMs is int) &&
+        (!('lateMinutes' in r) || (r.lateMinutes is int && r.lateMinutes >= 0)) &&
+        r.status in ['on-time', 'late', 'submitted', 'unmatched'] &&
+        r.assessment is map &&
+        (!('seedingCount' in r) || (r.seedingCount is int && r.seedingCount >= 0)) &&
+        (!('lowStockAlert' in r) || (r.lowStockAlert is string && r.lowStockAlert.size() <= 500)) &&
+        (!('photos' in r) || (r.photos is list && r.photos.size() <= 5)) &&
+        (!('structured' in r) || r.structured is map) &&
+        r.answers is list && r.answers.size() > 0 && r.answers.size() <= 40;
+    }
+    function validClientZaloQueue() {
+      let r = request.resource.data;
+      return r.owner == request.auth.uid &&
+        r.eventType in ['checklist', 'registration'] &&
+        r.status == 'queued' &&
+        r.nextPart == 0 &&
+        r.attempts == 0 &&
+        r.nextAttemptAt is int &&
+        r.parts is list && r.parts.size() > 0 && r.parts.size() <= 10 &&
+        r.keys().hasOnly([
+          'parts', 'nextPart', 'attempts', 'nextAttemptAt', 'lease',
+          'status', 'createdAt', 'eventType', 'target', 'title',
+          'preview', 'fullText', 'sentAt', 'lastError', 'owner',
+          'registrationPath', 'sourceVersion'
+        ]);
+    }
     match /meda_operations/checklist {
       allow get: if admin();
+    }
+    match /meda_operations/zalo {
+      allow read, write: if false;
+    }
+    match /meda_operations/zaloVaultMeta {
+      allow list, delete: if false;
+      allow get: if admin();
+      allow create, update: if admin() &&
+        request.resource.data.keys().hasOnly(['initialized', 'updatedAt']) &&
+        request.resource.data.initialized == true &&
+        request.resource.data.updatedAt is int;
+    }
+    match /zalo_vault/{passcodeHash} {
+      allow list: if false;
+      allow get, delete: if admin() && passcodeHash.matches('^[a-f0-9]{64}$');
+      allow create, update: if admin() && passcodeHash.matches('^[a-f0-9]{64}$') &&
+        request.resource.data.keys().hasOnly([
+          'apiType', 'botToken', 'apiEndpoint', 'deliveryMode',
+          'webhookUrl', 'webhookSecret', 'adminChatId', 'groupChatId',
+          'lastTestedAt', 'lastTestError', 'updatedAt', 'version'
+        ]);
+    }
+    match /meda_operations/sheets {
+      allow read, write: if admin();
     }
     match /meda_checklist_weeks/{week} {
       allow read: if admin();
     }
     match /meda_checklist_submissions/{response} {
       allow read: if admin();
+      allow create: if member() && validWebChecklist();
     }
     match /meda_registration_weeks/{week} {
       allow read: if admin();
+    }
+    match /meda_zalo_queue/{id} {
+      allow read, delete: if admin();
+      allow create: if admin() || (member() && validClientZaloQueue());
+      allow update: if admin() || (member() &&
+        resource.data.owner == request.auth.uid &&
+        resource.data.eventType == 'registration' &&
+        validClientZaloQueue());
     }
   }
 }

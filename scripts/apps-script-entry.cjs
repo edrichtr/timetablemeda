@@ -3,7 +3,8 @@ const { workSlot, maintainRegistrationWindow, pollRegistrations } = require('./s
 const { activateChecklist, recordSubmission } = require('../functions/checklist');
 const { checklistResponderUrl } = require('../js/checklist-form-url.js');
 const { syncCurrentPublications, reviewRegistrationDeadline, reviewMissingChecklists } = require('../functions/workforce');
-const { messageRef, deliverMessage, deliverPending } = require('../functions/zalo');
+const { messageRef, buildZaloEventMessage, splitMessage, deliverMessage, deliverPending } = require('../functions/zalo');
+const { DAU_CA_HEADERS, CUOI_CA_HEADERS, PERFORMANCE_HEADERS, submissionToDauCaRow, submissionToCuoiCaRow, parseSheetId } = require('../js/sheets-export.js');
 
 const PROJECT = 'lichlammeda';
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
@@ -51,25 +52,171 @@ function firestore() {
   });
 }
 
-function zaloSender(props) {
-  const token = props.getProperty('ZALO_BOT_TOKEN')?.trim();
-  const chatId = props.getProperty('ZALO_ADMIN_CHAT_ID')?.trim();
-  if (!token || !chatId) return null;
-  const bot = encodeURIComponent(token).replace(/%3A/gi, ':');
-  return text => {
-    let result;
-    try {
-      result = UrlFetchApp.fetch('https://bot-api.zaloplatforms.com/bot' + bot + '/sendMessage', {
-        method: 'post', contentType: 'application/json', payload: JSON.stringify({ chat_id: chatId, text }),
-        followRedirects: false, muteHttpExceptions: true,
-      });
-    } catch {
-      // The URL contains the Bot Token.
-      throw new Error('Không kết nối được Zalo Bot API.');
+const DEFAULT_ZALO_BASE_URL = 'https://bot-api.zaloplatforms.com/bot{TOKEN}';
+const WEBHOOK_CHATS_KEY = 'MEDA_WEBHOOK_CHATS';
+const INVALID_CHAT_IDS = new Set([
+  'admin', 'administrator', 'root', 'user', 'username',
+  'manager', 'quanly', 'test', 'null', 'undefined', 'none',
+]);
+
+function normalizeBotToken(token) {
+  const trimmed = String(token || '').trim();
+  if (!trimmed) return '';
+  return /^bot\d+:/i.test(trimmed) ? trimmed.slice(3) : trimmed;
+}
+
+function validateChatId(raw, { required = true, label = 'Mã ID chat Zalo' } = {}) {
+  const val = String(raw == null ? '' : raw).trim();
+  if (!val) {
+    return required
+      ? { valid: false, value: '', error: 'Thiếu ' + label + ' (Chat ID).' }
+      : { valid: true, value: '', error: '' };
+  }
+  if (INVALID_CHAT_IDS.has(val.toLowerCase())) {
+    return {
+      valid: false,
+      value: val,
+      error: label + ' "' + val + '" không hợp lệ (có thể bị trình duyệt tự điền). Hãy nhập Mã ID thật từ Bot.',
+    };
+  }
+  if (/\s|@/.test(val) || !/^[A-Za-z0-9._:-]{3,128}$/.test(val)) {
+    return {
+      valid: false,
+      value: val,
+      error: label + ' không đúng định dạng (cần 3-128 ký tự liền mạch, không chứa khoảng trắng hoặc @).',
+    };
+  }
+  return { valid: true, value: val, error: null };
+}
+
+function splitOriginUrl(rawUrl) {
+  const match = String(rawUrl || '').trim().match(/^(https?:\/\/[^/?#]+)([^?#]*)([?#].*)?$/i);
+  if (!match) return null;
+  const origin = match[1];
+  const lowerOrigin = origin.toLowerCase();
+  const isHttps = lowerOrigin.startsWith('https://');
+  const isLocal = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  if (!isHttps && !isLocal) return null;
+  const rawPath = match[2] || '';
+  const cleanPath = rawPath
+    .replace(/\/{2,}/g, '/')
+    .replace(/\/botbot(\d+:)/gi, '/bot$1')
+    .replace(/\/+$/, '');
+  return { origin, path: cleanPath };
+}
+
+function resolveZaloBaseUrl(apiEndpoint, botToken) {
+  let raw = String(apiEndpoint || DEFAULT_ZALO_BASE_URL).trim() || DEFAULT_ZALO_BASE_URL;
+  const cleanToken = normalizeBotToken(botToken);
+  const encodedToken = cleanToken ? encodeURIComponent(cleanToken).replace(/%3A/gi, ':') : '';
+  if (raw.includes('{TOKEN}')) {
+    if (!encodedToken) return null;
+    raw = raw.replace(/\{TOKEN\}/g, encodedToken);
+  }
+  const parts = splitOriginUrl(raw);
+  if (!parts) return null;
+  let cleanPath = parts.path
+    .replace(/\/(?:sendMessage|getUpdates|getMe|setWebhook|deleteWebhook)$/i, '')
+    .replace(/\/+$/, '');
+  if (/\/bot$/i.test(cleanPath)) {
+    if (!encodedToken) return null;
+    cleanPath = cleanPath + encodedToken;
+  }
+  if (!cleanPath || cleanPath.includes('{TOKEN}') || /\/bot$/i.test(cleanPath)) return null;
+  return parts.origin + cleanPath;
+}
+
+function resolveZaloActionUrl(apiEndpoint, botToken, action = 'sendMessage') {
+  const raw = String(apiEndpoint || DEFAULT_ZALO_BASE_URL).trim() || DEFAULT_ZALO_BASE_URL;
+  const parts = splitOriginUrl(raw);
+  const looksLikeBotUrl = raw.includes('{TOKEN}') ||
+    /zaloplatforms\.com/i.test(parts?.origin || '') ||
+    /\/bot(?:[^/]|$)/i.test(parts?.path || '');
+  if (!looksLikeBotUrl) {
+    if (!parts || action !== 'sendMessage') return null;
+    return parts.origin + parts.path;
+  }
+  const base = resolveZaloBaseUrl(raw, botToken);
+  return base ? base + '/' + action : null;
+}
+
+function resolveEndpoint(apiEndpoint, botToken) {
+  return resolveZaloActionUrl(apiEndpoint, botToken, 'sendMessage');
+}
+
+function safeJsonParse(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) return null;
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+}
+
+function sendZaloTextDetailed(endpointUrl, chatId, text) {
+  let result;
+  try {
+    result = UrlFetchApp.fetch(endpointUrl, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ chat_id: chatId, text }),
+      followRedirects: false,
+      muteHttpExceptions: true,
+    });
+  } catch (err) {
+    // The URL contains the Bot Token; never include it in errors.
+    return { ok: false, status: 502, data: null, error: 'Không kết nối được máy chủ Zalo Bot API.' };
+  }
+  const status = result.getResponseCode();
+  const body = safeJsonParse(result.getContentText() || '');
+  if (status >= 200 && status < 300 && body?.ok !== false) {
+    return { ok: true, status, data: body, error: null };
+  }
+  const apiDetail = body?.description || body?.message || '';
+  let error = 'Zalo từ chối tin nhắn (HTTP ' + status + ')' + (apiDetail ? ': ' + apiDetail : '.');
+  if (status === 401 || status === 403 || status === 404) {
+    error = 'Sai API Token Chatbot Zalo hoặc URL Bot API không tồn tại (HTTP ' + status + ').';
+  } else if (status === 400 && apiDetail) {
+    error = 'Zalo báo lỗi (400): ' + apiDetail + '. Hãy kiểm tra lại Mã ID chat hoặc nhắn 1 tin cho Bot trước.';
+  }
+  return { ok: false, status, data: body, error };
+}
+
+function sendZaloText(endpointUrl, chatId, text) {
+  const res = sendZaloTextDetailed(endpointUrl, chatId, text);
+  if (!res.ok) throw new Error(res.error);
+  return res;
+}
+
+function zaloSender(props, opsConfig = null) {
+  const token = normalizeBotToken(opsConfig?.botToken) || normalizeBotToken(props.getProperty('ZALO_BOT_TOKEN'));
+  const apiEndpoint = String(opsConfig?.apiEndpoint || '').trim() || props.getProperty('ZALO_API_ENDPOINT')?.trim();
+  const endpointUrl = resolveEndpoint(apiEndpoint, token);
+  const adminCheck = validateChatId(
+    String(opsConfig?.adminChatId || '').trim() || props.getProperty('ZALO_ADMIN_CHAT_ID'),
+    { required: false },
+  );
+  const groupCheck = validateChatId(
+    String(opsConfig?.groupChatId || '').trim() || props.getProperty('ZALO_GROUP_CHAT_ID'),
+    { required: false },
+  );
+  const adminChatId = adminCheck.valid ? adminCheck.value : '';
+  const groupChatId = groupCheck.valid ? groupCheck.value : '';
+  if (!endpointUrl || (!adminChatId && !groupChatId)) return null;
+  return (text, entry) => {
+    const target = entry?.target || 'admin';
+    const recipients = [];
+    if (target === 'group') {
+      if (groupChatId) recipients.push(groupChatId);
+      else if (adminChatId) recipients.push(adminChatId);
+    } else if (target === 'both') {
+      if (adminChatId) recipients.push(adminChatId);
+      if (groupChatId && groupChatId !== adminChatId) recipients.push(groupChatId);
+    } else {
+      if (adminChatId) recipients.push(adminChatId);
+      else if (groupChatId) recipients.push(groupChatId);
     }
-    const status = result.getResponseCode();
-    const body = JSON.parse(result.getContentText() || '{}');
-    if (status < 200 || status >= 300 || body.ok !== true) throw new Error('Zalo từ chối tin nhắn (HTTP ' + status + ').');
+    for (const chatId of recipients) sendZaloText(endpointUrl, chatId, text);
   };
 }
 
@@ -238,7 +385,12 @@ async function scheduledWork(event) {
   try {
     const props = settings();
     const now = Date.now();
-    const slot = workSlot(now);
+    let cachedAuto = null;
+    try {
+      const rawAuto = props.getProperty('MEDA_AUTO_SCHEDULE');
+      if (rawAuto) cachedAuto = JSON.parse(rawAuto);
+    } catch { /* ignore invalid cache */ }
+    const slot = workSlot(now, cachedAuto);
     if (event && Number(props.getProperty('MEDA_WORK_SLOT')) >= slot) return;
     const activatedAt = Number(props.getProperty('MEDA_ACTIVATED_AT'));
     if (!activatedAt) throw new Error('Chạy medaInstall trước khi bật lịch kiểm tra.');
@@ -247,6 +399,9 @@ async function scheduledWork(event) {
     const previousReview = props.getProperty('MEDA_REGISTRATION_REVIEW');
     const cycle = await maintainRegistrationWindow(db, now, previousReview);
     if (cycle.reviewed && cycle.reviewed !== previousReview) props.setProperty('MEDA_REGISTRATION_REVIEW', cycle.reviewed);
+    if (cycle.config?.autoSchedule) {
+      props.setProperty('MEDA_AUTO_SCHEDULE', JSON.stringify(cycle.config.autoSchedule));
+    }
 
     const refreshStaff = now - Number(props.getProperty('MEDA_STAFF_REFRESH')) >= 60 * MINUTE;
     const reviews = await Promise.allSettled([
@@ -263,10 +418,514 @@ async function scheduledWork(event) {
       const deliveries = await deliverPending(db, send);
       for (const result of deliveries) if (result.status === 'rejected') console.warn(result.reason.message);
     }
+    try { await syncChecklistsToSheet(db, props, now); } catch (err) { console.warn('Sheet sync:', err.message); }
     for (const result of reviews) if (result.status === 'rejected') throw result.reason;
   } finally {
     lock.releaseLock();
   }
 }
 
-module.exports = { install, listQuestions, onSubmit, scheduledWork };
+function ensureSheet(spreadsheet, name, headers) {
+  let sheet = spreadsheet.getSheetByName(name);
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(name);
+    sheet.appendRow(headers);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  } else if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  }
+  return sheet;
+}
+
+function appendUniqueRows(sheet, headers, rows) {
+  if (!rows.length) return 0;
+  const lastRow = sheet.getLastRow();
+  const existing = new Set();
+  if (lastRow > 1) {
+    const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (const [id] of ids) if (id) existing.add(String(id));
+  }
+  const toInsert = rows.filter(r => r[0] && !existing.has(String(r[0])));
+  if (!toInsert.length) return 0;
+  sheet.getRange(lastRow + 1, 1, toInsert.length, headers.length).setValues(toInsert);
+  return toInsert.length;
+}
+
+function uploadDataUrlPhotosToDrive(sub) {
+  if (!Array.isArray(sub.photos) || !sub.photos.some(p => typeof p.dataUrl === 'string' && p.dataUrl.startsWith('data:image/'))) {
+    return sub;
+  }
+  try {
+    const folders = DriveApp.getFoldersByName('MeDa_Checklist_Photos');
+    const folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('MeDa_Checklist_Photos');
+    const updatedPhotos = sub.photos.map((p, idx) => {
+      if (typeof p.dataUrl !== 'string' || !p.dataUrl.startsWith('data:image/')) return p;
+      const match = p.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      if (!match) return p;
+      const bytes = Utilities.base64Decode(match[2]);
+      const ext = match[1].includes('png') ? 'png' : 'jpg';
+      const filename = [sub.date || 'photo', sub.shift || '', sub.employee || 'nv', (idx + 1) + '.' + ext].join('_');
+      const file = folder.createFile(Utilities.newBlob(bytes, match[1], filename));
+      return { ...p, dataUrl: 'https://drive.google.com/open?id=' + file.getId() };
+    });
+    return { ...sub, photos: updatedPhotos };
+  } catch {
+    return sub;
+  }
+}
+
+async function syncChecklistsToSheet(db, props, now = Date.now()) {
+  let sheetsOps = null;
+  try { sheetsOps = (await db.doc('meda_operations/sheets').get()).data(); } catch { /* optional */ }
+  const sheetId = parseSheetId(props.getProperty('MEDA_SHEET_ID') || sheetsOps?.sheetId || '');
+  if (!sheetId) return { skipped: true };
+
+  const cursor = Number(props.getProperty('MEDA_SHEET_CURSOR')) || 0;
+  const snap = await db.collection('meda_checklist_submissions')
+    .where('submittedAt', '>', cursor)
+    .orderBy('submittedAt', 'asc')
+    .limit(100)
+    .get();
+  if (snap.empty) return { synced: 0 };
+
+  const spreadsheet = SpreadsheetApp.openById(sheetId);
+  const dauCaSheet = ensureSheet(spreadsheet, 'Checklist_DauCa', DAU_CA_HEADERS);
+  const cuoiCaSheet = ensureSheet(spreadsheet, 'Checklist_CuoiCa_KiemKe', CUOI_CA_HEADERS);
+
+  const dauCaRows = [];
+  const cuoiCaRows = [];
+  let maxTs = cursor;
+
+  for (const docSnap of snap.docs) {
+    const raw = { ...docSnap.data(), id: docSnap.id };
+    maxTs = Math.max(maxTs, Number(raw.submittedAt) || 0);
+    const withDriveLinks = uploadDataUrlPhotosToDrive(raw);
+    if (withDriveLinks.reportType === 'dau_ca') {
+      dauCaRows.push(submissionToDauCaRow(withDriveLinks));
+    } else {
+      cuoiCaRows.push(submissionToCuoiCaRow(withDriveLinks));
+    }
+  }
+
+  const added = appendUniqueRows(dauCaSheet, DAU_CA_HEADERS, dauCaRows) +
+    appendUniqueRows(cuoiCaSheet, CUOI_CA_HEADERS, cuoiCaRows);
+  props.setProperty('MEDA_SHEET_CURSOR', String(maxTs));
+  try {
+    await db.runTransaction(async tx => {
+      const ref = db.doc('meda_operations/sheets');
+      const cur = (await tx.get(ref)).data() || {};
+      tx.set(ref, { ...cur, sheetId, lastSyncedAt: now, lastSyncedCount: added });
+    });
+  } catch { /* metadata optional */ }
+  return { synced: added };
+}
+
+async function syncSheetNow() {
+  const props = settings();
+  const db = firestore();
+  return syncChecklistsToSheet(db, props, Date.now());
+}
+
+async function testZalo() {
+  const props = settings();
+  const send = zaloSender(props);
+  if (!send) throw new Error('Chưa cấu hình ZALO_BOT_TOKEN và ZALO_ADMIN_CHAT_ID (hoặc ZALO_GROUP_CHAT_ID).');
+  const message = buildZaloEventMessage('test', { now: Date.now() });
+  for (const part of splitMessage(message)) await send(part, { target: 'both' });
+  console.log('Đã gửi tin nhắn kiểm tra Zalo thành công.');
+}
+
+function jsonResponse(payload) {
+  return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function extractChatsFromZaloPayload(payload) {
+  if (!payload || typeof payload !== 'object') return [];
+  let items = [];
+  if (Array.isArray(payload)) items = payload;
+  else if (Array.isArray(payload?.data?.chats)) items = payload.data.chats;
+  else if (Array.isArray(payload?.result)) items = payload.result;
+  else if (payload?.result && typeof payload.result === 'object') items = [payload.result];
+  else items = [payload];
+
+  const byId = new Map();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.id != null && !item.message && !item.chat && !item.from && !item.my_chat_member) {
+      const normId = String(item.id).trim();
+      if (!normId) continue;
+      byId.set(normId, {
+        id: normId,
+        name: String(item.name || item.label || ('Chat ' + normId)).trim(),
+        type: item.type === 'group' ? 'group' : 'private',
+        lastText: String(item.lastText || '').slice(0, 80),
+        updatedAt: Number(item.updatedAt) || Date.now(),
+      });
+      continue;
+    }
+    const msg = item.message || item.edited_message || item.channel_post || item;
+    const chat = msg?.chat || item.my_chat_member?.chat || item.chat;
+    const from = msg?.from || item.sender || item.from || item.my_chat_member?.from;
+    const rawId = chat?.id ?? from?.id;
+    if (rawId == null) continue;
+    const id = String(rawId).trim();
+    if (!id) continue;
+
+    const rawType = String(chat?.chat_type || chat?.type || '').toLowerCase();
+    const isGroup = ['group', 'supergroup', 'channel', 'nhom'].includes(rawType) || Boolean(chat?.title);
+    const fullName = [chat?.first_name, chat?.last_name].filter(Boolean).join(' ')
+      || [from?.first_name, from?.last_name].filter(Boolean).join(' ');
+    const name = String(
+      chat?.title || chat?.name || chat?.display_name || fullName || chat?.username ||
+      from?.display_name || from?.name || from?.username || ('Chat ' + id)
+    ).trim();
+    const lastText = typeof msg?.text === 'string' ? msg.text.trim().slice(0, 80) : '';
+    const dateVal = Number(msg?.date || item.timestamp);
+    const updatedAt = Number.isFinite(dateVal) && dateVal > 0
+      ? (dateVal < 1e12 ? dateVal * 1000 : dateVal)
+      : Date.now();
+
+    const prev = byId.get(id);
+    if (!prev || updatedAt >= prev.updatedAt || (prev.name === 'Chat ' + id && name !== 'Chat ' + id)) {
+      byId.set(id, {
+        id,
+        name: name || prev?.name || ('Chat ' + id),
+        type: isGroup ? 'group' : (prev?.type || 'private'),
+        lastText: lastText || prev?.lastText || '',
+        updatedAt: Math.max(updatedAt, prev?.updatedAt || 0),
+      });
+    }
+  }
+  return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function mergeChatLists(primary, secondary) {
+  const byId = new Map();
+  for (const list of [secondary || [], primary || []]) {
+    for (const c of list) {
+      if (!c?.id) continue;
+      const prev = byId.get(c.id);
+      if (!prev) {
+        byId.set(c.id, c);
+      } else {
+        byId.set(c.id, {
+          id: c.id,
+          name: (c.name && c.name !== 'Chat ' + c.id) ? c.name : prev.name,
+          type: c.type || prev.type,
+          lastText: c.lastText || prev.lastText,
+          updatedAt: Math.max(Number(c.updatedAt) || 0, Number(prev.updatedAt) || 0),
+        });
+      }
+    }
+  }
+  return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 20);
+}
+
+function readCapturedWebhookChats(props) {
+  try {
+    const raw = props.getProperty(WEBHOOK_CHATS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCapturedWebhookChats(props, chats) {
+  if (!Array.isArray(chats) || !chats.length) return [];
+  const merged = mergeChatLists(chats, readCapturedWebhookChats(props));
+  props.setProperty(WEBHOOK_CHATS_KEY, JSON.stringify(merged));
+  return merged;
+}
+
+function handleGet() {
+  const props = settings();
+  return jsonResponse({
+    ok: true,
+    status: 200,
+    data: {
+      service: 'meda-zalo-proxy',
+      capturedChats: readCapturedWebhookChats(props).length,
+    },
+    error: null,
+  });
+}
+
+function handleGetUpdatesAction(props, body) {
+  const botToken = normalizeBotToken(body.botToken) || normalizeBotToken(props.getProperty('ZALO_BOT_TOKEN'));
+  const cachedChats = readCapturedWebhookChats(props);
+  const getUpdatesUrl = resolveZaloActionUrl(body.apiEndpoint, botToken, 'getUpdates');
+
+  if (!getUpdatesUrl) {
+    if (cachedChats.length) {
+      return jsonResponse({
+        ok: true,
+        status: 200,
+        data: { chats: cachedChats, source: 'webhook-cache' },
+        error: null,
+      });
+    }
+    return jsonResponse({
+      ok: false,
+      status: 400,
+      data: null,
+      error: 'Thiếu API Token hoặc URL API Chatbot Zalo hợp lệ để gọi getUpdates.',
+    });
+  }
+
+  let res;
+  try {
+    res = UrlFetchApp.fetch(getUpdatesUrl, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ timeout: 5 }),
+      followRedirects: false,
+      muteHttpExceptions: true,
+    });
+  } catch {
+    if (cachedChats.length) {
+      return jsonResponse({
+        ok: true,
+        status: 200,
+        data: { chats: cachedChats, source: 'webhook-cache' },
+        error: null,
+      });
+    }
+    return jsonResponse({
+      ok: false,
+      status: 502,
+      data: null,
+      error: 'Apps Script không kết nối được máy chủ Zalo Bot API.',
+    });
+  }
+
+  const status = res.getResponseCode();
+  const parsed = safeJsonParse(res.getContentText() || '') || {};
+  const errDesc = String(parsed?.description || parsed?.message || '');
+
+  if (status === 401 || status === 403 || status === 404 || parsed?.error_code === 401 || parsed?.error_code === 404) {
+    return jsonResponse({
+      ok: false,
+      status,
+      data: parsed,
+      error: 'Sai API Token Chatbot Zalo hoặc URL Bot API không tồn tại (HTTP ' + status + '). Hãy kiểm tra lại Token.',
+    });
+  }
+
+  if (status === 409 || /webhook/i.test(errDesc)) {
+    if (cachedChats.length) {
+      return jsonResponse({
+        ok: true,
+        status: 200,
+        data: {
+          chats: cachedChats,
+          source: 'webhook-cache',
+          webhookConflict: true,
+          note: 'Bot đang bật Webhook nên Zalo tắt getUpdates; đã tự lấy Mã ID từ lịch sử Webhook gần nhất.',
+        },
+        error: null,
+      });
+    }
+    return jsonResponse({
+      ok: false,
+      status: 409,
+      data: { chats: [], webhookConflict: true },
+      error: 'Bot đang bật Webhook nên Zalo không cho gọi getUpdates (HTTP 409). Hãy trỏ Webhook của Bot về chính URL Web App Apps Script này rồi nhắn 1 tin cho Bot, hoặc tắt Webhook để dùng getUpdates.',
+    });
+  }
+
+  if (status === 408 || /timeout/i.test(errDesc)) {
+    if (cachedChats.length) {
+      return jsonResponse({
+        ok: true,
+        status: 200,
+        data: { chats: cachedChats, source: 'webhook-cache' },
+        error: null,
+      });
+    }
+    return jsonResponse({
+      ok: true,
+      status: 200,
+      data: { chats: [], source: 'getUpdates' },
+      error: 'Chưa thấy tin nhắn mới tới Bot. Hãy mở Zalo nhắn 1 tin bất kỳ (VD: "hello") cho Bot rồi bấm "Lấy mã ID từ Bot" lại.',
+    });
+  }
+
+  if (status >= 200 && status < 300 && parsed?.ok !== false) {
+    const liveChats = extractChatsFromZaloPayload(parsed);
+    const merged = liveChats.length ? saveCapturedWebhookChats(props, liveChats) : cachedChats;
+    if (!merged.length) {
+      return jsonResponse({
+        ok: true,
+        status: 200,
+        data: { chats: [], source: 'getUpdates' },
+        error: 'Chưa thấy tin nhắn mới tới Bot. Hãy mở Zalo nhắn 1 tin bất kỳ cho Bot rồi bấm lại.',
+      });
+    }
+    return jsonResponse({
+      ok: true,
+      status: 200,
+      data: {
+        chats: merged,
+        source: liveChats.length ? 'getUpdates' : 'webhook-cache',
+      },
+      error: null,
+    });
+  }
+
+  return jsonResponse({
+    ok: false,
+    status,
+    data: parsed,
+    error: 'Zalo API trả về lỗi (HTTP ' + status + ')' + (errDesc ? ': ' + errDesc : '.'),
+  });
+}
+
+function handleSyncSheetAction(props, body) {
+  const sheetId = parseSheetId(body.sheetId || props.getProperty('MEDA_SHEET_ID') || '');
+  if (!sheetId) return jsonResponse({ ok: false, status: 400, data: null, error: 'Thiếu MEDA_SHEET_ID hợp lệ.' });
+  const spreadsheet = SpreadsheetApp.openById(sheetId);
+  let added = 0;
+  if (Array.isArray(body.dauCaRows) && body.dauCaRows.length) {
+    const s1 = ensureSheet(spreadsheet, 'Checklist_DauCa', body.dauCaHeaders || DAU_CA_HEADERS);
+    added += appendUniqueRows(s1, body.dauCaHeaders || DAU_CA_HEADERS, body.dauCaRows);
+  }
+  if (Array.isArray(body.cuoiCaRows) && body.cuoiCaRows.length) {
+    const s2 = ensureSheet(spreadsheet, 'Checklist_CuoiCa_KiemKe', body.cuoiCaHeaders || CUOI_CA_HEADERS);
+    added += appendUniqueRows(s2, body.cuoiCaHeaders || CUOI_CA_HEADERS, body.cuoiCaRows);
+  }
+  if (Array.isArray(body.performanceRows) && body.performanceRows.length) {
+    const perfHeaders = body.performanceHeaders || PERFORMANCE_HEADERS;
+    const s3 = ensureSheet(spreadsheet, 'DanhGia_HieuSuat', perfHeaders);
+    const existing = s3.getLastRow() > 1 ? s3.getRange(2, 1, s3.getLastRow() - 1, perfHeaders.length).getValues() : [];
+    const otherMonths = existing.filter(r => String(r[0]) !== String(body.month || ''));
+    const merged = [...otherMonths, ...body.performanceRows];
+    if (s3.getLastRow() > 1) s3.getRange(2, 1, s3.getLastRow() - 1, perfHeaders.length).clearContent();
+    if (merged.length) s3.getRange(2, 1, merged.length, perfHeaders.length).setValues(merged);
+  }
+  return jsonResponse({ ok: true, status: 200, data: { added }, added, error: null });
+}
+
+function handleSendMessageAction(props, body) {
+  const token = normalizeBotToken(body.botToken) || normalizeBotToken(props.getProperty('ZALO_BOT_TOKEN'));
+  const sendUrl = resolveZaloActionUrl(body.apiEndpoint, token, 'sendMessage');
+  if (!sendUrl) {
+    return jsonResponse({ ok: false, status: 400, data: null, error: 'Thiếu API Token hoặc URL API Chatbot Zalo hợp lệ.' });
+  }
+
+  let recipients = [];
+  if (body.chat_id != null && String(body.chat_id).trim() !== '') {
+    const check = validateChatId(body.chat_id, { required: true, label: 'chat_id' });
+    if (!check.valid) return jsonResponse({ ok: false, status: 400, data: null, error: check.error });
+    recipients = [check.value];
+  } else {
+    const rawAdmin = body.adminChatId !== undefined ? body.adminChatId : props.getProperty('ZALO_ADMIN_CHAT_ID');
+    const rawGroup = body.groupChatId !== undefined ? body.groupChatId : props.getProperty('ZALO_GROUP_CHAT_ID');
+    const adminCheck = validateChatId(rawAdmin, { required: false, label: 'Admin Chat ID' });
+    if (!adminCheck.valid) return jsonResponse({ ok: false, status: 400, data: null, error: adminCheck.error });
+    const groupCheck = validateChatId(rawGroup, { required: false, label: 'Group Chat ID' });
+    if (!groupCheck.valid) return jsonResponse({ ok: false, status: 400, data: null, error: groupCheck.error });
+
+    const target = body.target || 'admin';
+    if (target === 'group') {
+      if (groupCheck.value) recipients.push(groupCheck.value);
+      else if (adminCheck.value) recipients.push(adminCheck.value);
+    } else if (target === 'both') {
+      if (adminCheck.value) recipients.push(adminCheck.value);
+      if (groupCheck.value && groupCheck.value !== adminCheck.value) recipients.push(groupCheck.value);
+    } else {
+      if (adminCheck.value) recipients.push(adminCheck.value);
+      else if (groupCheck.value) recipients.push(groupCheck.value);
+    }
+  }
+
+  if (!recipients.length) {
+    return jsonResponse({ ok: false, status: 400, data: null, error: 'Thiếu Mã ID chat Zalo hợp lệ (Admin Chat ID hoặc Nhóm ID).' });
+  }
+
+  const parts = Array.isArray(body.parts) && body.parts.length ? body.parts : splitMessage(body.text || '');
+  const nonEmptyParts = parts.map(p => String(p || '')).filter(p => p.trim().length > 0);
+  if (!nonEmptyParts.length) {
+    return jsonResponse({ ok: false, status: 400, data: null, error: 'Nội dung tin nhắn trống.' });
+  }
+
+  for (const chatId of recipients) {
+    for (const part of nonEmptyParts) {
+      const sent = sendZaloTextDetailed(sendUrl, chatId, part);
+      if (!sent.ok) {
+        return jsonResponse({ ok: false, status: sent.status || 502, data: sent.data, error: sent.error });
+      }
+    }
+  }
+  return jsonResponse({
+    ok: true,
+    status: 200,
+    data: { sentParts: nonEmptyParts.length, recipients },
+    sentParts: nonEmptyParts.length,
+    error: null,
+  });
+}
+
+function handleSyncConfigAction(props, body) {
+  const cleanToken = normalizeBotToken(body.botToken);
+  const endpoint = String(body.apiEndpoint || '').trim();
+  const adminCheck = validateChatId(body.adminChatId, { required: false, label: 'Admin Chat ID' });
+  if (!adminCheck.valid) return jsonResponse({ ok: false, status: 400, data: null, error: adminCheck.error });
+  const groupCheck = validateChatId(body.groupChatId, { required: false, label: 'Group Chat ID' });
+  if (!groupCheck.valid) return jsonResponse({ ok: false, status: 400, data: null, error: groupCheck.error });
+
+  if (cleanToken) props.setProperty('ZALO_BOT_TOKEN', cleanToken);
+  else if (body.botToken === '') props.deleteProperty('ZALO_BOT_TOKEN');
+
+  if (endpoint) props.setProperty('ZALO_API_ENDPOINT', endpoint);
+  else if (body.apiEndpoint === '') props.deleteProperty('ZALO_API_ENDPOINT');
+
+  if (adminCheck.value) props.setProperty('ZALO_ADMIN_CHAT_ID', adminCheck.value);
+  else if (body.adminChatId === '') props.deleteProperty('ZALO_ADMIN_CHAT_ID');
+
+  if (groupCheck.value) props.setProperty('ZALO_GROUP_CHAT_ID', groupCheck.value);
+  else if (body.groupChatId === '') props.deleteProperty('ZALO_GROUP_CHAT_ID');
+
+  return jsonResponse({ ok: true, status: 200, data: { synced: true }, error: null });
+}
+
+function handleWebhook(e) {
+  try {
+    const props = settings();
+    const raw = e?.postData?.contents || '';
+    if (!String(raw).trim()) {
+      return jsonResponse({ ok: false, status: 400, data: null, error: 'Thiếu dữ liệu payload.' });
+    }
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return jsonResponse({ ok: false, status: 400, data: null, error: 'Payload JSON không hợp lệ.' });
+    }
+
+    // Incoming Zalo Bot Webhook push (automatically capture recent chat.id)
+    if (!body.action && !body.parts && !body.text && (body.event_name || body.message || body.update_id != null || body.chat || body.sender)) {
+      const captured = extractChatsFromZaloPayload(body);
+      if (captured.length) saveCapturedWebhookChats(props, captured);
+      return jsonResponse({ ok: true, status: 200, data: { captured: captured.length, chats: captured }, error: null });
+    }
+
+    const expectedSecret = props.getProperty('MEDA_WEBHOOK_SECRET')?.trim();
+    if (expectedSecret && body.secret !== expectedSecret) {
+      return jsonResponse({ ok: false, status: 403, data: null, error: 'Sai webhook secret (MEDA_WEBHOOK_SECRET).' });
+    }
+
+    if (body.action === 'getUpdates') return handleGetUpdatesAction(props, body);
+    if (body.action === 'syncConfig') return handleSyncConfigAction(props, body);
+    if (body.action === 'sync-sheet') return handleSyncSheetAction(props, body);
+    return handleSendMessageAction(props, body);
+  } catch (error) {
+    return jsonResponse({ ok: false, status: 500, data: null, error: String(error?.message || error) });
+  }
+}
+
+module.exports = { install, listQuestions, onSubmit, scheduledWork, syncSheetNow, testZalo, handleWebhook, handleGet };
