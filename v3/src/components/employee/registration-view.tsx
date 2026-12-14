@@ -52,9 +52,12 @@ export function RegistrationView({
 
   React.useEffect(() => {
     return () => {
-      if (zaloTimerRef.current) clearTimeout(zaloTimerRef.current);
+      if (zaloTimerRef.current) {
+        clearTimeout(zaloTimerRef.current);
+        zaloTimerRef.current = null;
+      }
     };
-  }, []);
+  }, [uid]);
 
   const isOpen = isRegistrationOpen(config);
   const regId = config?.week && uid
@@ -148,6 +151,10 @@ export function RegistrationView({
     if (!isOpen) return toast.error('Không thể hủy sau khi đã đóng đơn.');
     if (!window.confirm('Xác nhận hủy đăng ký ca tuần này?')) return;
     try {
+      if (zaloTimerRef.current) {
+        clearTimeout(zaloTimerRef.current);
+        zaloTimerRef.current = null;
+      }
       await api.deleteReg(regId);
       setSlots({});
       toast.success('Đã hủy phiếu đăng ký tuần này.');

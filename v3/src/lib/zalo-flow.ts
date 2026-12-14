@@ -358,10 +358,7 @@ export function splitMessage(message: string): string[] {
 
 const fmtTime = (ms: number) => new Date(ms).toLocaleString('vi-VN', { timeZone: TIMEZONE });
 
-const dateIso = (week: string, idx: number) => {
-  const d = dayDate(week, idx);
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-};
+const dateIso = (week: string, idx: number) => dayDate(week, idx).toLocaleDateString('sv-SE', { timeZone: TIMEZONE });
 
 export function formatZaloMessage(
   eventType: string,

@@ -38,6 +38,7 @@ import {
   getNextResetTime,
   isRegistrationOpen,
   normalizeAutoSchedule,
+  windowForWeek,
 } from '@/lib/cycle';
 import {
   RegistrationRecord,
@@ -187,6 +188,7 @@ export function ScheduleBoard({
   const [publishing, setPublishing] = React.useState(false);
 
   const [perSlot, setPerSlot] = React.useState(config?.per || 2);
+  const [savingPer, setSavingPer] = React.useState(false);
   const [autoCfg, setAutoCfg] = React.useState<AutoSchedule>(() => normalizeAutoSchedule(config?.autoSchedule));
   const [savingAuto, setSavingAuto] = React.useState(false);
 
@@ -329,11 +331,45 @@ export function ScheduleBoard({
     if (!config?.week) return;
     if (!window.confirm('Mở đơn đăng ký cho tuần kế tiếp và lưu trữ tuần hiện tại?')) return;
     try {
-      const next = await api.updateWeek({ expectedWeek: config.week });
+      const nextWeek = new Date(Date.parse(config.week + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+      const win = windowForWeek(nextWeek, autoCfg);
+      const next = await api.updateWeek({
+        expectedWeek: config.week,
+        settings: {
+          week: nextWeek,
+          per: perSlot,
+          deadlineMs: win.deadlineMs,
+          opensAtMs: Math.min(win.opensAtMs, Date.now()),
+          autoSchedule: autoCfg,
+        },
+      });
       setDirty(false);
       toast.success(`Đã mở tuần mới: ${next} ✓`);
     } catch (err) {
       toast.error('Không mở được tuần mới: ' + ((err as Error)?.message || 'lỗi'));
+    }
+  };
+
+  const handleSavePerSlot = async () => {
+    if (!config?.week) return;
+    setSavingPer(true);
+    try {
+      const deadlineMs = Number.isFinite(config.deadlineMs) ? config.deadlineMs : Date.parse(config.deadline);
+      await api.updateWeek({
+        expectedWeek: config.week,
+        settings: {
+          week: config.week,
+          per: perSlot,
+          deadlineMs,
+          opensAtMs: config.opensAtMs ?? null,
+          autoSchedule: autoCfg,
+        },
+      });
+      toast.success(`Đã lưu định mức ${perSlot} nhân viên/ca ✓`);
+    } catch (err) {
+      toast.error('Lỗi lưu định mức: ' + ((err as Error)?.message || 'lỗi'));
+    } finally {
+      setSavingPer(false);
     }
   };
 
@@ -368,6 +404,10 @@ export function ScheduleBoard({
   const [mountNow, setMountNow] = React.useState<number | null>(null);
   React.useEffect(() => {
     setMountNow(Date.now());
+  }, [config]);
+  React.useEffect(() => {
+    const id = setInterval(() => setMountNow(Date.now()), 15000);
+    return () => clearInterval(id);
   }, []);
 
   const openNow = mountNow ? isRegistrationOpen(config, mountNow) : false;
@@ -403,7 +443,7 @@ export function ScheduleBoard({
               </Button>
             </div>
 
-            <div className="flex items-center gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <Label htmlFor="v3-per-slot">Số nhân viên mỗi ca:</Label>
               <Input
                 id="v3-per-slot"
@@ -414,6 +454,9 @@ export function ScheduleBoard({
                 onChange={e => setPerSlot(Math.max(1, Math.min(10, Number(e.target.value) || 2)))}
                 className="w-20 h-9"
               />
+              <Button type="button" variant="outline" size="sm" disabled={savingPer} onClick={handleSavePerSlot}>
+                {savingPer ? 'Đang lưu…' : 'Lưu định mức'}
+              </Button>
             </div>
           </CardContent>
         </Card>

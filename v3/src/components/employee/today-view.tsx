@@ -28,7 +28,7 @@ import {
   shiftStartMs,
   todayVietnam,
 } from '@/lib/checklist-templates';
-import { WeekConfig, formatDeadlineVietnam, getNextResetTime, isRegistrationOpen } from '@/lib/cycle';
+import { WeekConfig, formatDeadlineVietnam, formatIsoDate, getNextResetTime, isRegistrationOpen } from '@/lib/cycle';
 import { cn, dayDate, fmtCountdown, formatWeekRange } from '@/lib/utils';
 import type { LocalSubmittedItem } from './checklist-drawer';
 
@@ -74,11 +74,7 @@ export function TodayView({
 
   const todayShifts = React.useMemo(() => {
     if (!ready || !config?.week || !schedule?.cells || schedule.week !== config.week) return [] as ShiftCode[];
-    const dayIdx = DAY_NAMES.findIndex((_, i) => {
-      const d = dayDate(config.week, i);
-      const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-      return iso === todayIso;
-    });
+    const dayIdx = DAY_NAMES.findIndex((_, i) => formatIsoDate(dayDate(config.week, i)) === todayIso);
     if (dayIdx < 0) return [];
     const codeUpper = employeeCode.trim().toUpperCase();
     const myNorm = normName(employeeName);

@@ -82,8 +82,10 @@ export function AdminShell() {
   const [zaloPublic, setZaloPublic] = React.useState<ZaloPublicConfig>(() => normalizeZaloPublic(DEFAULT_ZALO_PUBLIC));
   const [zaloOps, setZaloOps] = React.useState<ZaloOperationsConfig>(() => normalizeZaloOperations(DEFAULT_ZALO_OPERATIONS));
   const [perfRows, setPerfRows] = React.useState<PerformanceSummaryRow[]>([]);
+  const [emuQuery, setEmuQuery] = React.useState('');
 
   React.useEffect(() => {
+    setEmuQuery(new URLSearchParams(window.location.search).get('emulators') === '1' ? '?emulators=1' : '');
     const client = createFirebaseClient('admin');
     setApi(client);
     let stopRole = () => {};
@@ -191,7 +193,7 @@ export function AdminShell() {
             <div className="flex items-center gap-1.5">
               <ThemeToggle />
               <Button asChild variant="outline" size="sm">
-                <Link href="/">Trang Nhân viên</Link>
+                <Link href={`/${emuQuery}`}>Trang Nhân viên</Link>
               </Button>
             </div>
           </div>
@@ -282,7 +284,7 @@ export function AdminShell() {
 
         <div className="border-t p-3 space-y-2">
           <Button asChild variant="outline" className="w-full justify-start" size="sm">
-            <Link href="/">
+            <Link href={`/${emuQuery}`}>
               <Home className="h-4 w-4" />
               Giao diện Nhân viên
             </Link>
@@ -328,7 +330,7 @@ export function AdminShell() {
           <div className="flex items-center gap-1.5">
             <ThemeToggle />
             <Button asChild variant="outline" size="sm" className="lg:hidden">
-              <Link href="/">Nhân viên</Link>
+              <Link href={`/${emuQuery}`}>Nhân viên</Link>
             </Button>
           </div>
         </header>

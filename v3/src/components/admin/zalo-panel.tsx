@@ -27,6 +27,7 @@ import { Input, Label, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { WeekConfig } from '@/lib/cycle';
 import { buildSchedule, isPublishedSchedule, resultToCells, weekRegistrations, RegistrationRecord } from '@/lib/scheduling';
+import { BASE_PATH } from '@/lib/constants';
 import { todayVietnam } from '@/lib/checklist-templates';
 import type { ChecklistSubmission } from '@/lib/workforce-report';
 import {
@@ -295,7 +296,7 @@ export function ZaloPanel({
     if (!unlockedDocId) throw new Error('Khu vực Zalo đang khóa.');
     const nextPub = normalizeZaloPublic({
       ...pubDraft,
-      siteUrl: pubDraft.siteUrl || window.location.origin,
+      siteUrl: pubDraft.siteUrl || (window.location.origin + (BASE_PATH ? BASE_PATH + '/' : '/')),
       relayUrl: safeWebhookUrl(opsDraft.webhookUrl) || '',
     });
     const nextOps = normalizeZaloOperations(opsDraft);

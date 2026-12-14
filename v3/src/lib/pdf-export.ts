@@ -1,4 +1,4 @@
-import { DAY_NAMES, SHIFTS, assetPath } from './constants';
+import { DAY_NAMES, SHIFTS, TIMEZONE, assetPath } from './constants';
 import { WeekConfig } from './cycle';
 import { RegistrationRecord } from './scheduling';
 import { dayDate, fmtDayMonth } from './utils';
@@ -49,7 +49,7 @@ export async function exportSchedulePDF({
 
   const width = pdf.internal.pageSize.getWidth();
   const height = pdf.internal.pageSize.getHeight();
-  const date = (i: number) => dayDate(config.week, i).toLocaleDateString('vi-VN');
+  const date = (i: number) => dayDate(config.week, i).toLocaleDateString('vi-VN', { timeZone: TIMEZONE });
   const range = date(0) + ' – ' + date(DAY_NAMES.length - 1);
 
   const base = {
@@ -77,7 +77,7 @@ export async function exportSchedulePDF({
     ...base,
     head: [['Ngày', ...shifts]],
     body,
-    columnStyles: { 0: { cellWidth: 36 }, 1: { cellWidth: 79 }, 2: { cellWidth: 79 } },
+    columnStyles: { 0: { cellWidth: 36 }, 1: { cellWidth: 79 }, 2: { cellWidth: 79 }, 3: { cellWidth: 79 } },
   });
 
   const schedulePages = pdf.getNumberOfPages();

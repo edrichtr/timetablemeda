@@ -308,9 +308,19 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
                 )}
                 <div className="divide-y rounded-xl border">
                   {(selectedSub.answers || []).map((ans, idx) => (
-                    <div key={idx} className="p-2.5 text-xs space-y-0.5">
+                    <div key={idx} className="p-2.5 text-xs space-y-1">
                       <div className="font-semibold">{ans.label}</div>
-                      <div className="text-muted-foreground whitespace-pre-wrap">{ans.value || '—'}</div>
+                      {Array.isArray(ans.rows) && ans.rows.length > 0 ? (
+                        <div className="space-y-0.5 pl-2 border-l-2 border-primary/25 text-muted-foreground">
+                          {ans.rows.map((row, rIdx) => (
+                            <div key={rIdx}>
+                              <span className="font-medium text-foreground">{row.label}:</span> {row.value || '—'}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-muted-foreground whitespace-pre-wrap">{ans.value || '—'}</div>
+                      )}
                     </div>
                   ))}
                 </div>

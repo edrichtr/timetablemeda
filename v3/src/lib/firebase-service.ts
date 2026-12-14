@@ -15,9 +15,11 @@ import {
   reauthenticateWithCredential,
   EmailAuthProvider,
   User,
+  connectAuthEmulator,
 } from 'firebase/auth';
 import {
   getFirestore,
+  connectFirestoreEmulator,
   doc,
   collection,
   query,
@@ -62,6 +64,14 @@ export type AppMode = 'employee' | 'admin';
 
 const appCache = new Map<AppMode, { app: FirebaseApp; auth: ReturnType<typeof getAuth>; db: Firestore }>();
 
+export function isLocalEmulatorMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+  if (!loopback) return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('emulators') === '1' || (!params.has('emulators') && window.location.port === '5000');
+}
+
 function getAppContext(mode: AppMode) {
   if (typeof window === 'undefined') {
     throw new Error('Firebase client chỉ chạy trên trình duyệt.');
@@ -69,18 +79,26 @@ function getAppContext(mode: AppMode) {
   const cached = appCache.get(mode);
   if (cached) return cached;
 
+  const localTest = isLocalEmulatorMode();
   const appName = mode === 'admin' ? 'meda-v3-manager' : 'meda-v3-employee';
   const existing = getApps().find(a => a.name === appName);
-  const app = existing || initializeApp(FIREBASE_CONFIG, appName);
+  const firebaseCfg = localTest ? { ...FIREBASE_CONFIG, projectId: 'demo-meda', apiKey: 'demo-key' } : FIREBASE_CONFIG;
+  const app = existing || initializeApp(firebaseCfg, appName);
   let auth: ReturnType<typeof getAuth>;
+  let db: Firestore;
   if (existing) {
     auth = getAuth(app);
+    db = getFirestore(app);
   } else {
     auth = initializeAuth(app, {
       persistence: mode === 'admin' ? browserSessionPersistence : browserLocalPersistence,
     });
+    db = getFirestore(app);
+    if (localTest) {
+      connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+      connectFirestoreEmulator(db, '127.0.0.1', 8080);
+    }
   }
-  const db = getFirestore(app);
   const ctx = { app, auth, db };
   appCache.set(mode, ctx);
   return ctx;
@@ -280,6 +298,9 @@ export function createFirebaseClient(mode: AppMode) {
       const temporary = initializeApp(app.options, 'meda-v3-employee-handoff-' + Date.now());
       try {
         const tempAuth = initializeAuth(temporary, { persistence: inMemoryPersistence });
+        if (isLocalEmulatorMode()) {
+          connectAuthEmulator(tempAuth, 'http://127.0.0.1:9099', { disableWarnings: true });
+        }
         const { user } = await signInAnonymously(tempAuth);
         await updateCurrentUser(auth, user);
       } finally {

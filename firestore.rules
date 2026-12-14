@@ -82,7 +82,12 @@ service cloud.firestore {
       allow create: if validRegistration() && request.resource.data.ts == request.time;
       allow update: if validRegistration() && ownsRecord() && resource.data.week == request.resource.data.week &&
         request.resource.data.ts == resource.data.ts;
+      function canDeleteOwnReg() {
+        let c = registrationConfig();
+        return member() && ownsRecord() && open(c) && resource.data.week == c.week;
+      }
       allow delete: if admin() && resource.data.week == config().week;
+      allow delete: if canDeleteOwnReg();
     }
     match /meda_archive/{week} {
       allow read: if admin();

@@ -55,8 +55,10 @@ export function EmployeeShell() {
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [drawerTemplateId, setDrawerTemplateId] = React.useState('dau_ca');
   const [drawerShift, setDrawerShift] = React.useState<ShiftCode>('C');
+  const [emuQuery, setEmuQuery] = React.useState('');
 
   React.useEffect(() => {
+    setEmuQuery(new URLSearchParams(window.location.search).get('emulators') === '1' ? '?emulators=1' : '');
     try {
       const savedProfile = localStorage.getItem(PROFILE_KEY);
       if (savedProfile) {
@@ -208,6 +210,7 @@ export function EmployeeShell() {
               size="sm"
               onClick={handleNextEmployee}
               className="text-xs px-2"
+              aria-label="Người tiếp theo"
               title="Dùng khi nhiều nhân viên bấm chung 1 điện thoại/máy tính bảng"
             >
               <UserPlus className="h-3.5 w-3.5" />
@@ -215,7 +218,7 @@ export function EmployeeShell() {
             </Button>
             <ThemeToggle />
             <Button asChild variant="outline" size="sm" className="text-xs px-2.5">
-              <Link href="/admin">
+              <Link href={`/admin${emuQuery}`}>
                 <Shield className="h-3.5 w-3.5" />
                 <span>Quản lý</span>
               </Link>
