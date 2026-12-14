@@ -15,6 +15,7 @@ import {
   parseZaloUpdatesPayload,
   fetchZaloUpdatesViaProxy,
   syncZaloConfigToProxy,
+  flushZaloQueueViaRelay,
   safeWebhookUrl,
   splitMessage,
   formatZaloMessage,
@@ -396,6 +397,7 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
         enabled: enabledInput.checked,
         botName: botNameInput.value,
         siteUrl: siteUrlInput.value,
+        relayUrl: unlockedDocId ? (safeWebhookUrl(webhookUrlInput.value) || '') : publicConfig.relayUrl,
         events,
       }),
       ops: normalizeZaloOperations({
@@ -556,19 +558,33 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
     opsConfig = ops;
     formDirty = false;
     onVaultChange(ops);
+
+    let proxySynced = false;
+    let proxySyncError = '';
     if (safeWebhookUrl(ops.webhookUrl)) {
-      syncZaloConfigToProxy({
-        webhookUrl: ops.webhookUrl,
-        webhookSecret: ops.webhookSecret,
-        apiEndpoint: ops.apiEndpoint,
-        botToken: ops.botToken,
-        adminChatId: ops.adminChatId,
-        groupChatId: ops.groupChatId,
-      }).catch(() => {});
+      try {
+        await syncZaloConfigToProxy({
+          webhookUrl: ops.webhookUrl,
+          webhookSecret: ops.webhookSecret,
+          apiEndpoint: ops.apiEndpoint,
+          botToken: ops.botToken,
+          adminChatId: ops.adminChatId,
+          groupChatId: ops.groupChatId,
+        });
+        proxySynced = true;
+      } catch (err) {
+        proxySyncError = String(err?.message || err || 'Lỗi đồng bộ Apps Script');
+      }
     }
     updateConnectionCard();
-    if (showToast) toast('Đã lưu API & Mã ID kết nối Zalo ✓');
-    return { pub, ops };
+    if (showToast) {
+      if (proxySyncError) {
+        toast('Đã lưu trên Firebase, nhưng đồng bộ sang Apps Script lỗi: ' + proxySyncError, true, 5000);
+      } else {
+        toast(proxySynced ? 'Đã lưu & đồng bộ cấu hình sang Apps Script ✓' : 'Đã lưu API & Mã ID kết nối Zalo ✓');
+      }
+    }
+    return { pub, ops, proxySynced, proxySyncError };
   }
 
   async function saveConfig(event) {
@@ -579,11 +595,18 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
     }
     saveBtn.disabled = true;
     configStatus.className = 'text-sm text-muted';
-    configStatus.textContent = 'Đang lưu cấu hình API & Mã ID Zalo…';
+    configStatus.textContent = 'Đang lưu cấu hình API, Mã ID và đồng bộ Apps Script…';
     try {
-      await persistConfig(true);
-      configStatus.className = 'text-sm';
-      configStatus.textContent = '✓ Đã lưu kết nối API Chatbot Zalo & Mã ID thành công.';
+      const { proxySynced, proxySyncError } = await persistConfig(true);
+      if (proxySyncError) {
+        configStatus.className = 'field-error text-sm';
+        configStatus.textContent = '✓ Đã lưu Vault trên Firebase, nhưng chưa đồng bộ được sang Apps Script: ' + proxySyncError;
+      } else {
+        configStatus.className = 'text-sm';
+        configStatus.textContent = proxySynced
+          ? '✓ Đã lưu kết nối API Chatbot Zalo, Mã ID & đồng bộ Apps Script (nhân viên & các tab tự gửi ngay).'
+          : '✓ Đã lưu kết nối API Chatbot Zalo & Mã ID thành công.';
+      }
     } catch (error) {
       configStatus.className = 'field-error text-sm';
       configStatus.textContent = 'Chưa lưu được cấu hình: ' + (error?.message || 'lỗi');
@@ -808,6 +831,38 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
   );
 
   const queueSummary = h('div', { class: 'zalo-queue-summary' });
+  const flushQueueBtn = h('button', {
+    type: 'button',
+    id: 'zalo-flush-queue-btn',
+    class: 'btn btn-accent btn-sm',
+    onclick: async () => {
+      const { ops } = unlockedDocId ? readFormValues() : { ops: opsConfig };
+      const relayUrl = safeWebhookUrl(ops.webhookUrl) || safeWebhookUrl(publicConfig.relayUrl);
+      if (!relayUrl) {
+        return toast('Chưa có URL Apps Script Proxy (/exec). Hãy mở khóa Zalo, dán URL /exec và bấm Lưu trước.', true, 5000);
+      }
+      flushQueueBtn.disabled = true;
+      flushQueueBtn.textContent = '⏳ Đang xả hàng đợi…';
+      try {
+        const res = await flushZaloQueueViaRelay(relayUrl, {
+          secret: unlockedDocId ? ops.webhookSecret : undefined,
+          force: Boolean(unlockedDocId),
+        });
+        if (!res.ok) {
+          toast('Chưa xả được hàng đợi: ' + (res.error || 'lỗi'), true, 5000);
+        } else if (res.delivered > 0) {
+          toast('Đã gửi ' + res.delivered + ' tin nhắn Zalo thành công ✓');
+        } else {
+          toast('Không có tin nào gửi thêm được' + (res.error ? ': ' + res.error : ' (kiểm tra lại danh sách chờ).'));
+        }
+      } catch (err) {
+        toast('Lỗi gọi Apps Script Proxy: ' + (err?.message || 'lỗi'), true);
+      } finally {
+        flushQueueBtn.disabled = false;
+        flushQueueBtn.textContent = '⚡ Gửi ngay tất cả tin chờ';
+      }
+    },
+  }, '⚡ Gửi ngay tất cả tin chờ');
   const queueSearchInput = h('input', {
     id: 'zalo-queue-search',
     type: 'search',
@@ -848,6 +903,7 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
       h('span', { class: 'summary-tag' }, 'Chờ gửi: ' + counts.queued),
       h('span', { class: 'summary-tag' }, 'Đã gửi: ' + counts.sent),
       h('span', { class: 'summary-tag' }, 'Lỗi: ' + counts.failed),
+      (counts.queued > 0 || counts.failed > 0) && flushQueueBtn,
     );
 
     const visible = queueItems.filter(item => {

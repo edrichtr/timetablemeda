@@ -40,7 +40,8 @@ service cloud.firestore {
     match /meda/zaloPublic {
       allow get: if member();
       allow create, update: if admin() &&
-        request.resource.data.keys().hasOnly(['enabled', 'botName', 'siteUrl', 'events', 'updatedAt']);
+        request.resource.data.keys().hasOnly(['enabled', 'botName', 'siteUrl', 'relayUrl', 'events', 'updatedAt']) &&
+        (!('relayUrl' in request.resource.data) || (request.resource.data.relayUrl is string && request.resource.data.relayUrl.size() <= 500));
     }
     match /meda/{marker} {
       allow create, update: if admin() && marker in ['cycle', 'lastReset'];

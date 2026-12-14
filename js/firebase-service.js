@@ -196,6 +196,7 @@ export default {
     enabled: config?.enabled !== false,
     botName: config?.botName || 'Mê Đá Bot',
     siteUrl: config?.siteUrl || '',
+    relayUrl: config?.relayUrl || '',
     events: config?.events || {},
     updatedAt: Date.now(),
   }),

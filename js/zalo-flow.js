@@ -31,6 +31,7 @@ export const DEFAULT_ZALO_PUBLIC = {
   enabled: true,
   botName: 'Mê Đá Bot',
   siteUrl: '',
+  relayUrl: '',
   events: {
     windowOpened: true,
     windowClosed: true,
@@ -67,6 +68,7 @@ export function normalizeZaloPublic(raw) {
     enabled: raw?.enabled !== false,
     botName: typeof raw?.botName === 'string' && raw.botName.trim() ? raw.botName.trim().slice(0, 40) : DEFAULT_ZALO_PUBLIC.botName,
     siteUrl: typeof raw?.siteUrl === 'string' ? raw.siteUrl.trim().slice(0, 200) : '',
+    relayUrl: safeWebhookUrl(raw?.relayUrl) || '',
     events,
   };
 }
@@ -523,6 +525,50 @@ export async function syncZaloConfigToProxy({ webhookUrl, webhookSecret, apiEndp
   return data || { ok: true };
 }
 
+export async function flushZaloQueueViaRelay(relayUrl, { queueDocId, secret, force = false } = {}) {
+  const url = safeWebhookUrl(relayUrl);
+  if (!url) return { ok: false, skipped: true, error: 'Chưa cấu hình URL Apps Script Proxy (/exec).' };
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'flushQueue',
+      queueDocId: queueDocId || undefined,
+      secret: secret || undefined,
+      force: Boolean(force),
+    }),
+  });
+  const rawText = typeof response.text === 'function' ? await response.text() : '';
+  let data = null;
+  if (rawText) {
+    try { data = JSON.parse(rawText); } catch { /* ignore */ }
+  } else if (typeof response.json === 'function') {
+    try { data = await response.json(); } catch { /* ignore */ }
+  }
+  if (!response.ok || (data && data.ok === false)) {
+    const htmlHint = !data && /<!DOCTYPE|<html/i.test(rawText)
+      ? 'Apps Script trả về HTML — kiểm tra lại quyền Web App "Anyone".'
+      : null;
+    return {
+      ok: false,
+      status: data?.status || response.status,
+      delivered: Number(data?.data?.delivered || 0),
+      failed: Number(data?.data?.failed || 0),
+      skipped: Number(data?.data?.skipped || 0),
+      error: data?.error || htmlHint || ('Proxy HTTP ' + response.status),
+    };
+  }
+  return {
+    ok: true,
+    status: data?.status || response.status,
+    delivered: Number(data?.data?.delivered || 0),
+    failed: Number(data?.data?.failed || 0),
+    skipped: Number(data?.data?.skipped || 0),
+    total: Number(data?.data?.total || 0),
+    error: data?.error || null,
+  };
+}
+
 export async function dispatchZaloNotification(api, {
   eventType = 'general',
   target = 'admin',
@@ -537,7 +583,8 @@ export async function dispatchZaloNotification(api, {
   opsConfig,
 } = {}) {
   if (!text || !String(text).trim()) return { skipped: true, reason: 'empty' };
-  if (!isZaloEventActive(publicConfig, eventType, manual)) {
+  const pub = normalizeZaloPublic(publicConfig);
+  if (!isZaloEventActive(pub, eventType, manual)) {
     return { skipped: true, reason: 'disabled' };
   }
   const now = Date.now();
@@ -564,7 +611,35 @@ export async function dispatchZaloNotification(api, {
   const docId = await api.enqueueZaloMessage(entry, dedupId);
 
   const ops = normalizeZaloOperations(opsConfig);
-  if (!isAdmin || ops.deliveryMode === 'queue') {
+  if (ops.deliveryMode === 'queue') {
+    return { queued: true, docId, delivered: false, mode: 'queue' };
+  }
+
+  const webhook = safeWebhookUrl(ops.webhookUrl);
+  const useWebhook = Boolean(isAdmin && webhook && (ops.apiType === 'webhook' || ops.deliveryMode === 'webhook' || ops.deliveryMode === 'direct-with-queue'));
+  const directUrl = isAdmin && ops.apiType === 'zalo-bot' ? resolveZaloEndpoint(ops.apiEndpoint, ops.botToken) : null;
+  const recipients = isAdmin ? resolveZaloRecipients(ops, target) : [];
+  const hasDirectAdminPath = Boolean(useWebhook || (directUrl && recipients.length));
+
+  if (!hasDirectAdminPath) {
+    const relayUrl = safeWebhookUrl(pub.relayUrl) || webhook;
+    if (relayUrl && Number(delayMs) <= 0) {
+      try {
+        const res = await flushZaloQueueViaRelay(relayUrl, { queueDocId: docId });
+        if (res.ok && res.delivered > 0) {
+          return { queued: true, docId, delivered: true, mode: 'relay-flush' };
+        }
+        return { queued: true, docId, delivered: false, mode: 'queue-fallback', error: res.error || undefined };
+      } catch (error) {
+        return {
+          queued: true,
+          docId,
+          delivered: false,
+          mode: 'queue-fallback',
+          error: String(error?.message || error || 'Lỗi gọi Relay'),
+        };
+      }
+    }
     return { queued: true, docId, delivered: false, mode: 'queue' };
   }
 
@@ -575,10 +650,6 @@ export async function dispatchZaloNotification(api, {
     await api.updateZaloQueueItem(docId, { lastError: errMsg }).catch(() => {});
     return { queued: true, docId, delivered: false, mode: 'validation-error', error: errMsg };
   }
-
-  const webhook = safeWebhookUrl(ops.webhookUrl);
-  const useWebhook = Boolean(webhook && (ops.apiType === 'webhook' || ops.deliveryMode === 'webhook' || ops.deliveryMode === 'direct-with-queue'));
-  const recipients = resolveZaloRecipients(ops, target);
 
   if (useWebhook) {
     try {
@@ -632,7 +703,6 @@ export async function dispatchZaloNotification(api, {
     }
   }
 
-  const directUrl = ops.apiType === 'zalo-bot' ? resolveZaloEndpoint(ops.apiEndpoint, ops.botToken) : null;
   if (!directUrl || !recipients.length) {
     return { queued: true, docId, delivered: false, mode: 'queue' };
   }
@@ -661,6 +731,15 @@ export async function dispatchZaloNotification(api, {
     });
     return { queued: true, docId, delivered: true, mode: 'direct-api' };
   } catch (error) {
+    const relayUrl = safeWebhookUrl(pub.relayUrl);
+    if (relayUrl && Number(delayMs) <= 0) {
+      try {
+        const res = await flushZaloQueueViaRelay(relayUrl, { queueDocId: docId });
+        if (res.ok && res.delivered > 0) {
+          return { queued: true, docId, delivered: true, mode: 'relay-flush' };
+        }
+      } catch { /* fall through to queue fallback */ }
+    }
     const reason = String(error?.message || error || 'Lỗi gọi Zalo API').slice(0, 260);
     await api.updateZaloQueueItem(docId, {
       lastError: 'Gọi trực tiếp từ trình duyệt chưa qua (' + reason + ') · đã giữ trong hàng đợi để Apps Script gửi tự động.',

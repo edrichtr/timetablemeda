@@ -177,7 +177,7 @@ var MedaAutomation = (() => {
         }
         return { doc: (path) => new Reference(path), collection: (name) => new Collection(name), getAll, runTransaction };
       }
-      module.exports = { createFirestore, timestamp };
+      module.exports = { createFirestore, timestamp, encodeFields, decodeFields };
     }
   });
 
@@ -1694,7 +1694,7 @@ var MedaAutomation = (() => {
   // scripts/apps-script-entry.cjs
   var require_apps_script_entry = __commonJS({
     "scripts/apps-script-entry.cjs"(exports, module) {
-      var { createFirestore } = require_firestore_rest();
+      var { createFirestore, timestamp, encodeFields, decodeFields } = require_firestore_rest();
       var { workSlot, maintainRegistrationWindow, pollRegistrations } = require_spark_operations();
       var { activateChecklist, recordSubmission } = require_checklist();
       var { checklistResponderUrl: checklistResponderUrl2 } = (init_checklist_form_url(), __toCommonJS(checklist_form_url_exports));
@@ -2065,10 +2065,20 @@ var MedaAutomation = (() => {
       }
       async function scheduledWork(event) {
         const lock = LockService.getScriptLock();
-        if (!lock.tryLock(1e3)) return;
+        if (!lock.tryLock(5e3)) return;
         try {
           const props = settings();
           const now = Date.now();
+          const db = firestore();
+          const send = zaloSender(props);
+          if (send) {
+            try {
+              const deliveries = await deliverPending(db, send, now);
+              for (const result of deliveries) if (result.status === "rejected") console.warn(result.reason.message);
+            } catch (err) {
+              console.warn("Zalo queue worker:", err?.message || err);
+            }
+          }
           let cachedAuto = null;
           try {
             const rawAuto = props.getProperty("MEDA_AUTO_SCHEDULE");
@@ -2077,28 +2087,31 @@ var MedaAutomation = (() => {
           }
           const slot = workSlot(now, cachedAuto);
           if (event && Number(props.getProperty("MEDA_WORK_SLOT")) >= slot) return;
-          const activatedAt = Number(props.getProperty("MEDA_ACTIVATED_AT"));
-          if (!activatedAt) throw new Error("Ch\u1EA1y medaInstall tr\u01B0\u1EDBc khi b\u1EADt l\u1ECBch ki\u1EC3m tra.");
+          let activatedAt = Number(props.getProperty("MEDA_ACTIVATED_AT"));
+          if (!activatedAt) {
+            activatedAt = now;
+            props.setProperty("MEDA_ACTIVATED_AT", String(activatedAt));
+          }
           props.setProperty("MEDA_WORK_SLOT", String(slot));
-          const db = firestore();
           const previousReview = props.getProperty("MEDA_REGISTRATION_REVIEW");
           const cycle = await maintainRegistrationWindow(db, now, previousReview);
           if (cycle.reviewed && cycle.reviewed !== previousReview) props.setProperty("MEDA_REGISTRATION_REVIEW", cycle.reviewed);
           if (cycle.config?.autoSchedule) {
             props.setProperty("MEDA_AUTO_SCHEDULE", JSON.stringify(cycle.config.autoSchedule));
           }
+          const hasFormId = /^[A-Za-z0-9_-]{5,256}$/.test(props.getProperty("MEDA_FORM_ID")?.trim() || "");
           const refreshStaff = now - Number(props.getProperty("MEDA_STAFF_REFRESH")) >= 60 * MINUTE;
+          const regCursor = Number(props.getProperty("MEDA_REGISTRATION_CURSOR")) || activatedAt;
           const reviews = await Promise.allSettled([
             syncCurrentPublications(db, now, refreshStaff, cycle.config).then(() => {
               if (refreshStaff) props.setProperty("MEDA_STAFF_REFRESH", String(now));
             }),
-            pollRegistrations(db, activatedAt, Number(props.getProperty("MEDA_REGISTRATION_CURSOR")), now).then(() => props.setProperty("MEDA_REGISTRATION_CURSOR", String(now))),
-            recoverChecklists(db, props, Number(props.getProperty("MEDA_FORM_ACTIVATED_AT")) || activatedAt, now)
+            pollRegistrations(db, activatedAt, regCursor, now).then(() => props.setProperty("MEDA_REGISTRATION_CURSOR", String(now))),
+            hasFormId ? recoverChecklists(db, props, Number(props.getProperty("MEDA_FORM_ACTIVATED_AT")) || activatedAt, now) : Promise.resolve()
           ]);
           if (reviews[2].status === "fulfilled") await reviewMissingChecklists(db, now);
-          const send = zaloSender(props);
           if (send) {
-            const deliveries = await deliverPending(db, send);
+            const deliveries = await deliverPending(db, send, Date.now());
             for (const result of deliveries) if (result.status === "rejected") console.warn(result.reason.message);
           }
           try {
@@ -2110,6 +2123,18 @@ var MedaAutomation = (() => {
         } finally {
           lock.releaseLock();
         }
+      }
+      async function enableZaloWorker() {
+        const props = settings();
+        const now = Date.now();
+        if (!props.getProperty("MEDA_ACTIVATED_AT")) props.setProperty("MEDA_ACTIVATED_AT", String(now));
+        if (!props.getProperty("MEDA_REGISTRATION_CURSOR")) props.setProperty("MEDA_REGISTRATION_CURSOR", String(now));
+        const triggers = ScriptApp.getProjectTriggers();
+        if (!triggers.some((trigger) => trigger.getHandlerFunction() === "medaScheduledWork")) {
+          ScriptApp.newTrigger("medaScheduledWork").timeBased().everyMinutes(1).create();
+        }
+        await scheduledWork();
+        console.log("\u0110\xE3 b\u1EADt worker n\u1EC1n 1 ph\xFAt cho Zalo & m\u1EDF/\u0111\xF3ng \u0111\u01A1n t\u1EF1 \u0111\u1ED9ng.");
       }
       function ensureSheet(spreadsheet, name, headers) {
         let sheet = spreadsheet.getSheetByName(name);
@@ -2306,11 +2331,16 @@ var MedaAutomation = (() => {
       }
       function handleGet() {
         const props = settings();
+        const hasBotToken = Boolean(normalizeBotToken(props.getProperty("ZALO_BOT_TOKEN")));
+        const hasAdminChat = Boolean(validateChatId(props.getProperty("ZALO_ADMIN_CHAT_ID"), { required: false }).value);
+        const hasGroupChat = Boolean(validateChatId(props.getProperty("ZALO_GROUP_CHAT_ID"), { required: false }).value);
         return jsonResponse({
           ok: true,
           status: 200,
           data: {
             service: "meda-zalo-proxy",
+            hasBotToken,
+            hasChatId: hasAdminChat || hasGroupChat,
             capturedChats: readCapturedWebhookChats(props).length
           },
           error: null
@@ -2532,6 +2562,198 @@ var MedaAutomation = (() => {
         else if (body.groupChatId === "") props.deleteProperty("ZALO_GROUP_CHAT_ID");
         return jsonResponse({ ok: true, status: 200, data: { synced: true }, error: null });
       }
+      var FS_DOCS_ROOT = "projects/" + PROJECT + "/databases/(default)/documents";
+      var FS_BASE_URL = "https://firestore.googleapis.com/v1/" + FS_DOCS_ROOT;
+      function fsSyncRequest(pathOrSuffix, { method = "get", body = null } = {}) {
+        const token = ScriptApp.getOAuthToken();
+        const url = pathOrSuffix.startsWith("https://") ? pathOrSuffix : FS_BASE_URL + pathOrSuffix;
+        const opts = {
+          method,
+          headers: { Authorization: "Bearer " + token },
+          followRedirects: false,
+          muteHttpExceptions: true
+        };
+        if (body !== null) {
+          opts.contentType = "application/json";
+          opts.payload = JSON.stringify(body);
+        }
+        const res = UrlFetchApp.fetch(url, opts);
+        const status = res.getResponseCode();
+        const parsed = safeJsonParse(res.getContentText() || "") || {};
+        return { status, body: parsed };
+      }
+      function fsGetQueueDocSync(docId) {
+        const res = fsSyncRequest("/meda_zalo_queue/" + encodeURIComponent(docId), { method: "get" });
+        if (res.status === 404) return null;
+        if (res.status < 200 || res.status >= 300 || !res.body?.fields) {
+          throw new Error("Firestore GET h\xE0ng \u0111\u1EE3i l\u1ED7i (HTTP " + res.status + ").");
+        }
+        return { id: docId, data: decodeFields(res.body.fields) };
+      }
+      function fsRunQueueQuerySync(structuredQuery) {
+        const res = fsSyncRequest(":runQuery", { method: "post", body: { structuredQuery } });
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error("Firestore runQuery h\xE0ng \u0111\u1EE3i l\u1ED7i (HTTP " + res.status + ").");
+        }
+        const rows = Array.isArray(res.body) ? res.body : [];
+        return rows.filter((row) => row?.document?.fields && row?.document?.name).map((row) => ({
+          id: row.document.name.split("/").pop(),
+          data: decodeFields(row.document.fields)
+        }));
+      }
+      function fsPatchQueueDocSync(docId, fields) {
+        const keys = Object.keys(fields);
+        const mask = keys.map((k) => "updateMask.fieldPaths=" + encodeURIComponent(k)).join("&");
+        const res = fsSyncRequest("/meda_zalo_queue/" + encodeURIComponent(docId) + "?" + mask, {
+          method: "patch",
+          body: { fields: encodeFields(fields) }
+        });
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error("Firestore PATCH h\xE0ng \u0111\u1EE3i l\u1ED7i (HTTP " + res.status + ").");
+        }
+      }
+      function resolvePropRecipients(props, target = "admin") {
+        const adminCheck = validateChatId(props.getProperty("ZALO_ADMIN_CHAT_ID"), { required: false });
+        const groupCheck = validateChatId(props.getProperty("ZALO_GROUP_CHAT_ID"), { required: false });
+        const adminId = adminCheck.valid ? adminCheck.value : "";
+        const groupId = groupCheck.valid ? groupCheck.value : "";
+        const list = [];
+        if (target === "group") {
+          if (groupId) list.push(groupId);
+          else if (adminId) list.push(adminId);
+        } else if (target === "both") {
+          if (adminId) list.push(adminId);
+          if (groupId && groupId !== adminId) list.push(groupId);
+        } else {
+          if (adminId) list.push(adminId);
+          else if (groupId) list.push(groupId);
+        }
+        return list;
+      }
+      function deliverQueueRecordSync(props, doc, now, { force = false } = {}) {
+        const data = doc?.data;
+        if (!data || data.status === "sent" || data.status === "cancelled") {
+          return { skipped: true };
+        }
+        if (!force && (!Number.isFinite(data.nextAttemptAt) || data.nextAttemptAt > now + 5e3)) {
+          return { skipped: true };
+        }
+        const token = normalizeBotToken(props.getProperty("ZALO_BOT_TOKEN"));
+        const apiEndpoint = props.getProperty("ZALO_API_ENDPOINT")?.trim();
+        const sendUrl = resolveEndpoint(apiEndpoint, token);
+        const recipients = resolvePropRecipients(props, data.target || "admin");
+        if (!sendUrl || !recipients.length) {
+          return {
+            configMissing: true,
+            error: "Apps Script ch\u01B0a c\xF3 API Token ho\u1EB7c M\xE3 ID nh\u1EADn tin (h\xE3y m\u1EDF kh\xF3a tab \u{1F916} Lu\u1ED3ng Zalo -> b\u1EA5m L\u01B0u k\u1EBFt n\u1ED1i \u0111\u1EC3 \u0111\u1ED3ng b\u1ED9 l\xEAn Apps Script)."
+          };
+        }
+        const fallbackText = String(data.fullText || data.preview || "").trim();
+        const parts = Array.isArray(data.parts) && data.parts.length ? data.parts : splitMessage(fallbackText);
+        const nonEmptyParts = parts.map((p2) => String(p2 || "")).filter((p2) => p2.trim().length > 0);
+        if (!nonEmptyParts.length) {
+          fsPatchQueueDocSync(doc.id, { status: "cancelled", nextAttemptAt: null, parts: [], lease: null });
+          return { skipped: true };
+        }
+        const cursorStart = force ? 0 : Math.min(Number(data.nextPart) || 0, nonEmptyParts.length);
+        for (let i = cursorStart; i < nonEmptyParts.length; i++) {
+          const partText = nonEmptyParts[i];
+          for (const chatId of recipients) {
+            const sent = sendZaloTextDetailed(sendUrl, chatId, partText);
+            if (!sent.ok) {
+              const attempts = (Number(data.attempts) || 0) + 1;
+              const backoff = Math.min(Math.pow(2, attempts), 60) * MINUTE;
+              fsPatchQueueDocSync(doc.id, {
+                attempts,
+                nextPart: i,
+                nextAttemptAt: Date.now() + backoff,
+                lease: null,
+                status: "failed",
+                lastError: String(sent.error || "Zalo API l\u1ED7i").slice(0, 300)
+              });
+              return { failed: true, error: sent.error };
+            }
+          }
+        }
+        fsPatchQueueDocSync(doc.id, {
+          nextPart: nonEmptyParts.length,
+          nextAttemptAt: null,
+          parts: [],
+          lease: null,
+          sentAt: Date.now(),
+          status: "sent",
+          lastError: null
+        });
+        return { delivered: true };
+      }
+      function handleFlushQueueAction(props, body, { allowForce = false } = {}) {
+        const lock = LockService.getScriptLock();
+        if (!lock.tryLock(1e4)) {
+          return jsonResponse({
+            ok: false,
+            status: 429,
+            data: null,
+            error: "H\u1EC7 th\u1ED1ng \u0111ang x\u1EED l\xFD h\xE0ng \u0111\u1EE3i kh\xE1c, th\u1EED l\u1EA1i sau v\xE0i gi\xE2y."
+          });
+        }
+        try {
+          const now = Date.now();
+          const force = Boolean(allowForce && body.force);
+          const docsById = /* @__PURE__ */ new Map();
+          const targetDocId = typeof body.queueDocId === "string" && /^[A-Za-z0-9_-]{3,128}$/.test(body.queueDocId.trim()) ? body.queueDocId.trim() : "";
+          if (targetDocId) {
+            const one = fsGetQueueDocSync(targetDocId);
+            if (one) docsById.set(one.id, one);
+          }
+          if (!targetDocId || force) {
+            if (force) {
+              for (const st of ["queued", "failed"]) {
+                const rows = fsRunQueueQuerySync({
+                  from: [{ collectionId: "meda_zalo_queue" }],
+                  where: { fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL", value: { stringValue: st } } },
+                  limit: 12
+                });
+                for (const row of rows) if (!docsById.has(row.id) && docsById.size < 12) docsById.set(row.id, row);
+              }
+            } else {
+              const due = fsRunQueueQuerySync({
+                from: [{ collectionId: "meda_zalo_queue" }],
+                where: { fieldFilter: { field: { fieldPath: "nextAttemptAt" }, op: "LESS_THAN_OR_EQUAL", value: { integerValue: String(now + 5e3) } } },
+                orderBy: [{ field: { fieldPath: "nextAttemptAt" }, direction: "ASCENDING" }],
+                limit: 12
+              });
+              for (const row of due) if (!docsById.has(row.id)) docsById.set(row.id, row);
+            }
+          }
+          let delivered = 0;
+          let failed = 0;
+          let skipped = 0;
+          const errors = [];
+          for (const doc of docsById.values()) {
+            const outcome = deliverQueueRecordSync(props, doc, now, { force });
+            if (outcome.configMissing) {
+              return jsonResponse({ ok: false, status: 400, data: { delivered, failed, skipped }, error: outcome.error });
+            }
+            if (outcome.delivered) delivered++;
+            else if (outcome.failed) {
+              failed++;
+              if (outcome.error) errors.push(outcome.error);
+            } else {
+              skipped++;
+            }
+          }
+          return jsonResponse({
+            ok: failed === 0 || delivered > 0,
+            status: failed > 0 && delivered === 0 ? 502 : 200,
+            data: { delivered, failed, skipped, total: docsById.size },
+            error: failed > 0 && delivered === 0 ? errors[0] || "G\u1EEDi tin Zalo th\u1EA5t b\u1EA1i." : null
+          });
+        } catch (error) {
+          return jsonResponse({ ok: false, status: 500, data: null, error: String(error?.message || error) });
+        } finally {
+          lock.releaseLock();
+        }
+      }
       function handleWebhook(e) {
         try {
           const props = settings();
@@ -2551,6 +2773,10 @@ var MedaAutomation = (() => {
             return jsonResponse({ ok: true, status: 200, data: { captured: captured.length, chats: captured }, error: null });
           }
           const expectedSecret = props.getProperty("MEDA_WEBHOOK_SECRET")?.trim();
+          if (body.action === "flushQueue") {
+            const allowForce = !expectedSecret || body.secret === expectedSecret;
+            return handleFlushQueueAction(props, body, { allowForce });
+          }
           if (expectedSecret && body.secret !== expectedSecret) {
             return jsonResponse({ ok: false, status: 403, data: null, error: "Sai webhook secret (MEDA_WEBHOOK_SECRET)." });
           }
@@ -2562,12 +2788,13 @@ var MedaAutomation = (() => {
           return jsonResponse({ ok: false, status: 500, data: null, error: String(error?.message || error) });
         }
       }
-      module.exports = { install, listQuestions, onSubmit, scheduledWork, syncSheetNow, testZalo, handleWebhook, handleGet };
+      module.exports = { install, enableZaloWorker, listQuestions, onSubmit, scheduledWork, syncSheetNow, testZalo, handleWebhook, handleGet };
     }
   });
   return require_apps_script_entry();
 })();
 function medaInstall() { return MedaAutomation.install(); }
+function medaEnableZaloWorker() { return MedaAutomation.enableZaloWorker(); }
 function medaListQuestions() { return MedaAutomation.listQuestions(); }
 function medaOnChecklistSubmit(event) { return MedaAutomation.onSubmit(event); }
 function medaScheduledWork(event) { return MedaAutomation.scheduledWork(event); }

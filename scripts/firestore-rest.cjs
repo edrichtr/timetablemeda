@@ -148,4 +148,4 @@ function createFirestore({ projectId, request, newId, wait = () => {} }) {
   return { doc: path => new Reference(path), collection: name => new Collection(name), getAll, runTransaction };
 }
 
-module.exports = { createFirestore, timestamp };
+module.exports = { createFirestore, timestamp, encodeFields, decodeFields };

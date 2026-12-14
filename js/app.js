@@ -897,6 +897,10 @@ function showError(error) {
 }
 
 function closeWeek() {
+  if (state.regZaloTimer) {
+    clearTimeout(state.regZaloTimer);
+    state.regZaloTimer = null;
+  }
   weekListeners.splice(0).forEach(stop => stop());
   state.editor?.close();
   Object.assign(state, { registrations: [], rosterReady: false, editor: null, formKey: '' });
@@ -924,17 +928,22 @@ function watchWeek(week) {
       await api.saveReg(record);
       if (state.uid === uid) {
         state.checklistView?.syncIdentity();
-        const text = formatZaloMessage('registration', record, state.zaloPublic);
-        dispatchZaloNotification(api, {
-          eventType: 'registration',
-          target: 'admin',
-          title: 'Đăng ký ca · ' + record.name,
-          text,
-          dedupId: 'reg_' + record.week + '_' + uid,
-          delayMs: 45000,
-          owner: uid,
-          publicConfig: state.zaloPublic,
-        }).catch(() => {});
+        if (state.regZaloTimer) clearTimeout(state.regZaloTimer);
+        state.regZaloTimer = setTimeout(() => {
+          state.regZaloTimer = null;
+          if (!active()) return;
+          const text = formatZaloMessage('registration', record, state.zaloPublic);
+          dispatchZaloNotification(api, {
+            eventType: 'registration',
+            target: 'admin',
+            title: 'Đăng ký ca · ' + record.name,
+            text,
+            dedupId: 'reg_' + record.week + '_' + uid,
+            delayMs: 0,
+            owner: uid,
+            publicConfig: state.zaloPublic,
+          }).catch(() => {});
+        }, 8000);
       }
     },
     isOpen: () => active() && !isLocked(state.config),

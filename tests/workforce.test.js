@@ -124,8 +124,30 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
   const scriptProps = new Map();
   const fetchCalls = [];
   let mockFetchImpl = () => ({ getResponseCode: () => 200, getContentText: () => '{}' });
+  const fsDocs = new Map([
+    ['meda_zalo_queue/q_emp_1', {
+      name: 'projects/lichlammeda/databases/(default)/documents/meda_zalo_queue/q_emp_1',
+      fields: {
+        status: { stringValue: 'queued' },
+        target: { stringValue: 'admin' },
+        nextPart: { integerValue: '0' },
+        attempts: { integerValue: '0' },
+        nextAttemptAt: { integerValue: String(Date.now() - 1000) },
+        parts: { arrayValue: { values: [{ stringValue: 'Checklist từ Firestore thật' }] } },
+        fullText: { stringValue: 'Checklist từ Firestore thật' },
+      },
+    }],
+  ]);
 
   const context = {
+    ScriptApp: {
+      getOAuthToken: () => 'oauth-demo-token',
+      getProjectTriggers: () => [],
+      newTrigger: () => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => {} }) }) }),
+    },
+    LockService: {
+      getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }),
+    },
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: key => (scriptProps.has(key) ? scriptProps.get(key) : null),
@@ -144,6 +166,23 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
     },
     UrlFetchApp: {
       fetch: (url, opts) => {
+        if (url.includes('/meda_zalo_queue/')) {
+          const docId = decodeURIComponent(url.split('/meda_zalo_queue/')[1].split('?')[0]);
+          const method = String(opts?.method || 'get').toLowerCase();
+          if (method === 'get') {
+            const doc = fsDocs.get('meda_zalo_queue/' + docId);
+            return {
+              getResponseCode: () => (doc ? 200 : 404),
+              getContentText: () => JSON.stringify(doc || { error: { status: 'NOT_FOUND' } }),
+            };
+          }
+          if (method === 'patch') {
+            const doc = fsDocs.get('meda_zalo_queue/' + docId);
+            const patchFields = JSON.parse(opts.payload).fields;
+            Object.assign(doc.fields, patchFields);
+            return { getResponseCode: () => 200, getContentText: () => JSON.stringify(doc) };
+          }
+        }
         fetchCalls.push({ url, opts });
         return mockFetchImpl(url, opts);
       },
@@ -154,10 +193,14 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
 
   const post = body => JSON.parse(context.doPost({ postData: { contents: JSON.stringify(body) } }).getContent());
 
-  // 1. doGet health check
+  assert.equal(typeof context.medaEnableZaloWorker, 'function');
+
+  // 1. doGet health check (exposes only boolean readiness, never secrets)
   const getRes = JSON.parse(context.doGet({}).getContent());
   assert.equal(getRes.ok, true);
   assert.equal(getRes.data.service, 'meda-zalo-proxy');
+  assert.equal(getRes.data.hasBotToken, false);
+  assert.equal(getRes.data.hasChatId, false);
 
   // 2. Incoming Zalo Webhook push auto-captures chat ID without requiring secret
   scriptProps.set('MEDA_WEBHOOK_SECRET', 'my-secret');
@@ -261,4 +304,32 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
   assert.equal(scriptProps.get('ZALO_BOT_TOKEN'), '555:NewToken');
   assert.equal(scriptProps.get('ZALO_ADMIN_CHAT_ID'), 'z_new_admin');
   assert.equal(scriptProps.has('ZALO_GROUP_CHAT_ID'), false);
+
+  // 7. flushQueue delivers real Firestore queue doc without secret (ignores forged text in body) and deduplicates second flush
+  mockFetchImpl = () => ({
+    getResponseCode: () => 200,
+    getContentText: () => JSON.stringify({ ok: true, result: { message_id: 'm_flush_1' } }),
+  });
+  const flushRes = post({
+    action: 'flushQueue',
+    queueDocId: 'q_emp_1',
+    text: 'Nội dung giả mạo từ client',
+  });
+  assert.equal(flushRes.ok, true);
+  assert.equal(flushRes.data.delivered, 1);
+  assert.equal(fetchCalls.at(-1).url, 'https://bot-api.zaloplatforms.com/bot555:NewToken/sendMessage');
+  assert.deepEqual(JSON.parse(fetchCalls.at(-1).opts.payload), {
+    chat_id: 'z_new_admin',
+    text: 'Checklist từ Firestore thật',
+  });
+  assert.equal(fsDocs.get('meda_zalo_queue/q_emp_1').fields.status.stringValue, 'sent');
+
+  const secondFlush = post({ action: 'flushQueue', queueDocId: 'q_emp_1' });
+  assert.equal(secondFlush.ok, true);
+  assert.equal(secondFlush.data.delivered, 0);
+  assert.equal(secondFlush.data.skipped, 1);
+
+  const getAfter = JSON.parse(context.doGet({}).getContent());
+  assert.equal(getAfter.data.hasBotToken, true);
+  assert.equal(getAfter.data.hasChatId, true);
 });

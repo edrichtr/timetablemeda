@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_ZALO_PUBLIC,
   DEFAULT_ZALO_API_ENDPOINT,
+  normalizeZaloPublic,
   normalizeZaloOperations,
   normalizeBotToken,
   validateChatId,
@@ -31,6 +32,7 @@ import {
   resolveZaloRecipients,
   parseZaloUpdatesPayload,
   fetchZaloUpdatesViaProxy,
+  flushZaloQueueViaRelay,
   formatZaloMessage,
   splitMessage,
   dispatchZaloNotification,
@@ -680,4 +682,60 @@ test('Zalo SHA-256 vault initializes securely, blocks wrong passcodes, and rotat
   assert.equal(newUnlock.ok, true);
   assert.equal(newUnlock.ops.botToken, '777:LiveBot');
   assert.equal(newUnlock.ops.adminChatId, 'adm_88');
+});
+
+test('public relayUrl enables instant Zalo flush for employee & locked-admin events without waiting in queue', async () => {
+  const pub = normalizeZaloPublic({
+    enabled: true,
+    relayUrl: 'https://script.google.com/macros/s/demo-relay/exec',
+  });
+  assert.equal(pub.relayUrl, 'https://script.google.com/macros/s/demo-relay/exec');
+  assert.equal(normalizeZaloPublic({ relayUrl: 'http://insecure.example.com/exec' }).relayUrl, '');
+
+  const calls = [];
+  let updateCalled = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true, status: 200, data: { delivered: 1, failed: 0, skipped: 0 }, error: null }),
+    };
+  };
+  try {
+    const empRes = await dispatchZaloNotification({
+      enqueueZaloMessage: async () => 'cl_instant_1',
+      updateZaloQueueItem: async () => { updateCalled++; },
+    }, {
+      eventType: 'checklist',
+      target: 'admin',
+      text: 'Nhân viên vừa nộp checklist đầu ca',
+      dedupId: 'cl_instant_1',
+      owner: 'emp-uid',
+      isAdmin: false,
+      publicConfig: pub,
+    });
+    assert.equal(empRes.delivered, true);
+    assert.equal(empRes.mode, 'relay-flush');
+    assert.equal(updateCalled, 0);
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].headers['Content-Type'], 'text/plain;charset=utf-8');
+    assert.deepEqual(calls[0].body, {
+      action: 'flushQueue',
+      queueDocId: 'cl_instant_1',
+      force: false,
+    });
+
+    const forceRes = await flushZaloQueueViaRelay(pub.relayUrl, { secret: 's1', force: true });
+    assert.equal(forceRes.ok, true);
+    assert.equal(forceRes.delivered, 1);
+    assert.deepEqual(calls[1].body, {
+      action: 'flushQueue',
+      secret: 's1',
+      force: true,
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
