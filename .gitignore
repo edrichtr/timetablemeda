@@ -7,3 +7,6 @@ gas-dist/
 *-debug.log
 *.log
 test-results/
+v3/node_modules/
+v3/.next/
+v3/out/

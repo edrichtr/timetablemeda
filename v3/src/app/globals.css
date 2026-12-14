@@ -1,0 +1,94 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: #f5f0e8;
+  --foreground: #2c1e14;
+  --card: #ffffff;
+  --card-foreground: #2c1e14;
+  --popover: #ffffff;
+  --popover-foreground: #2c1e14;
+  --primary: #2f5d50;
+  --primary-foreground: #faf6ef;
+  --secondary: #ece4d4;
+  --secondary-foreground: #2c1e14;
+  --muted: #ece4d4;
+  --muted-foreground: #7b6652;
+  --accent: #b5482a;
+  --accent-foreground: #ffffff;
+  --gold: #d9a441;
+  --destructive: #c0392b;
+  --destructive-foreground: #ffffff;
+  --border: #ddd0ba;
+  --input: #d4c5aa;
+  --ring: #2f5d50;
+  --radius: 0.75rem;
+}
+
+.dark {
+  --background: #17120e;
+  --foreground: #f3ead8;
+  --card: #241c15;
+  --card-foreground: #f3ead8;
+  --popover: #241c15;
+  --popover-foreground: #f3ead8;
+  --primary: #4c8c79;
+  --primary-foreground: #f8f5ef;
+  --secondary: #2e241b;
+  --secondary-foreground: #f3ead8;
+  --muted: #2e241b;
+  --muted-foreground: #b9a283;
+  --accent: #d46546;
+  --accent-foreground: #ffffff;
+  --gold: #e4b252;
+  --destructive: #d94e40;
+  --destructive-foreground: #ffffff;
+  --border: #423326;
+  --input: #4a3a2c;
+  --ring: #4c8c79;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --font-sans: var(--font-be-vietnam), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased selection:bg-primary/20 selection:text-foreground;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}

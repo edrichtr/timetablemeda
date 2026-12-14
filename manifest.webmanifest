@@ -1,0 +1,19 @@
+{
+  "name": "Mê Đá · Lịch làm & Checklist",
+  "short_name": "Mê Đá v3",
+  "description": "Đăng ký ca làm việc, checklist đầu/cuối ca và quản lý nhân sự Mê Đá – Văn Khê",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f0e8",
+  "theme_color": "#2f5d50",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
