@@ -525,6 +525,20 @@ export async function syncZaloConfigToProxy({ webhookUrl, webhookSecret, apiEndp
   return data || { ok: true };
 }
 
+async function parseProxyResponse(response) {
+  const rawText = typeof response.text === 'function' ? await response.text() : '';
+  let data = null;
+  if (rawText) {
+    try { data = JSON.parse(rawText); } catch { /* non-JSON */ }
+  } else if (typeof response.json === 'function') {
+    try { data = await response.json(); } catch { /* ignore */ }
+  }
+  const htmlHint = !data && /<!DOCTYPE|<html/i.test(rawText)
+    ? 'Apps Script trả về HTML — kiểm tra lại quyền Web App "Anyone".'
+    : null;
+  return { rawText, data, htmlHint };
+}
+
 export async function flushZaloQueueViaRelay(relayUrl, { queueDocId, secret, force = false } = {}) {
   const url = safeWebhookUrl(relayUrl);
   if (!url) return { ok: false, skipped: true, error: 'Chưa cấu hình URL Apps Script Proxy (/exec).' };
@@ -538,17 +552,8 @@ export async function flushZaloQueueViaRelay(relayUrl, { queueDocId, secret, for
       force: Boolean(force),
     }),
   });
-  const rawText = typeof response.text === 'function' ? await response.text() : '';
-  let data = null;
-  if (rawText) {
-    try { data = JSON.parse(rawText); } catch { /* ignore */ }
-  } else if (typeof response.json === 'function') {
-    try { data = await response.json(); } catch { /* ignore */ }
-  }
+  const { data, htmlHint } = await parseProxyResponse(response);
   if (!response.ok || (data && data.ok === false)) {
-    const htmlHint = !data && /<!DOCTYPE|<html/i.test(rawText)
-      ? 'Apps Script trả về HTML — kiểm tra lại quyền Web App "Anyone".'
-      : null;
     return {
       ok: false,
       status: data?.status || response.status,
@@ -565,6 +570,67 @@ export async function flushZaloQueueViaRelay(relayUrl, { queueDocId, secret, for
     failed: Number(data?.data?.failed || 0),
     skipped: Number(data?.data?.skipped || 0),
     total: Number(data?.data?.total || 0),
+    error: data?.error || null,
+  };
+}
+
+export async function fetchZaloWorkerStatus(relayUrl) {
+  const url = safeWebhookUrl(relayUrl);
+  if (!url) return { ok: false, skipped: true, error: 'Chưa cấu hình URL Apps Script Proxy (/exec).' };
+  const targetUrl = url + (url.includes('?') ? '&' : '?') + '_t=' + Date.now();
+  const response = await fetch(targetUrl);
+  const { data, htmlHint } = await parseProxyResponse(response);
+  if (!response.ok || !data || data.ok === false) {
+    return {
+      ok: false,
+      status: data?.status || response.status,
+      hasBotToken: false,
+      hasChatId: false,
+      capturedChats: 0,
+      worker: null,
+      error: data?.error || htmlHint || (!data ? 'Phản hồi từ Apps Script không phải JSON hợp lệ.' : 'Proxy HTTP ' + response.status),
+    };
+  }
+  return {
+    ok: true,
+    status: data.status || response.status,
+    hasBotToken: Boolean(data?.data?.hasBotToken),
+    hasChatId: Boolean(data?.data?.hasChatId),
+    capturedChats: Number(data?.data?.capturedChats || 0),
+    worker: data?.data?.worker || null,
+    error: data?.error || null,
+  };
+}
+
+export async function controlZaloWorker(relayUrl, { mode = 'status', secret, force = false } = {}) {
+  const url = safeWebhookUrl(relayUrl);
+  if (!url) return { ok: false, skipped: true, error: 'Chưa cấu hình URL Apps Script Proxy (/exec).' };
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'workerControl',
+      mode,
+      secret: secret || undefined,
+      force: Boolean(force),
+    }),
+  });
+  const { data, htmlHint } = await parseProxyResponse(response);
+  if (!response.ok || !data || data.ok === false) {
+    return {
+      ok: false,
+      status: data?.status || response.status,
+      worker: data?.data?.worker || null,
+      flushed: data?.data?.flushed || null,
+      error: data?.error || htmlHint || (!data ? 'Phản hồi từ Apps Script không phải JSON hợp lệ.' : 'Proxy HTTP ' + response.status),
+    };
+  }
+  return {
+    ok: true,
+    status: data.status || response.status,
+    worker: data?.data?.worker || null,
+    flushed: data?.data?.flushed || null,
+    scheduledCycle: Boolean(data?.data?.scheduledCycle),
     error: data?.error || null,
   };
 }

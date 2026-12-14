@@ -95,7 +95,7 @@ async function deliverMessage(db, ref, send, now = Date.now()) {
     tx.update(ref, { nextAttemptAt: now + CLAIM_MS, lease });
     return record;
   });
-  if (!entry) return;
+  if (!entry) return false;
 
   // A newer registration can replace a queued update while delivery is running.
   const update = fields => db.runTransaction(async tx => {
@@ -118,7 +118,7 @@ async function deliverMessage(db, ref, send, now = Date.now()) {
           status: 'sent',
           lastError: null,
         });
-        return;
+        return true;
       }
       if (!await update({ nextPart: cursor })) return;
     }

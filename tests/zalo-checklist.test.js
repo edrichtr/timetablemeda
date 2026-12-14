@@ -4,6 +4,7 @@ import cycle from '../functions/cycle.js';
 import scheduling from '../functions/scheduling.js';
 import zalo from '../functions/zalo.js';
 import workforce from '../functions/workforce.js';
+import checklist from '../functions/checklist.js';
 import spark from '../scripts/spark-operations.cjs';
 import {
   DEFAULT_CHECKLIST_TEMPLATES,
@@ -33,6 +34,8 @@ import {
   parseZaloUpdatesPayload,
   fetchZaloUpdatesViaProxy,
   flushZaloQueueViaRelay,
+  fetchZaloWorkerStatus,
+  controlZaloWorker,
   formatZaloMessage,
   splitMessage,
   dispatchZaloNotification,
@@ -738,4 +741,81 @@ test('public relayUrl enables instant Zalo flush for employee & locked-admin eve
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('24/7 worker status/control client helpers, web checklist bootstrap, and publish dedup work cleanly', async () => {
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        ok: true,
+        status: 200,
+        data: {
+          service: 'meda-zalo-proxy',
+          hasBotToken: true,
+          hasChatId: true,
+          capturedChats: 1,
+          worker: { enabled: true, intervalMinutes: 5, triggerCount: 1, runCount: 4, lastDelivered: 2, lastError: '' },
+          flushed: { delivered: 1, failed: 0, skipped: 0 },
+          scheduledCycle: true,
+        },
+        error: null,
+      }),
+    };
+  };
+  try {
+    const statusRes = await fetchZaloWorkerStatus('https://script.google.com/macros/s/demo-247/exec');
+    assert.equal(statusRes.ok, true);
+    assert.equal(statusRes.worker.enabled, true);
+    assert.equal(statusRes.worker.intervalMinutes, 5);
+    assert.equal(calls[0].method, 'GET');
+    assert.match(calls[0].url, /\?_t=\d+$/);
+    assert.equal(calls[0].headers, undefined);
+
+    const ctrlRes = await controlZaloWorker('https://script.google.com/macros/s/demo-247/exec', {
+      mode: 'runNow',
+      secret: 'sec_123',
+      force: true,
+    });
+    assert.equal(ctrlRes.ok, true);
+    assert.equal(ctrlRes.worker.runCount, 4);
+    assert.equal(ctrlRes.flushed.delivered, 1);
+    assert.equal(ctrlRes.scheduledCycle, true);
+    assert.equal(calls[1].method, 'POST');
+    assert.equal(calls[1].headers['Content-Type'], 'text/plain;charset=utf-8');
+    assert.deepEqual(calls[1].body, {
+      action: 'workerControl',
+      mode: 'runNow',
+      secret: 'sec_123',
+      force: true,
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Web-bootstrapped meda_operations/checklist (without formId) must not block future Form activation
+  const week = '2027-01-04';
+  const db = createMemoryDb({
+    'meda_operations/checklist': { activatedAt: 1000, matchingEnabled: true, matchingSince: 1000, source: 'web-worker' },
+    'meda_staff/NV01': { name: 'Đỗ Hà', active: true },
+    ['meda_publications/' + week]: { week, at: 555666, assignments: { '0C': [{ employeeCode: 'NV01', name: 'Đỗ Hà' }] } },
+    ['meda_zalo_queue/pub_' + week + '_555666']: { status: 'sent', eventType: 'published' },
+    'meda/zaloPublic': { enabled: true, events: { schedulePublished: true } },
+  });
+
+  // syncPublication sees existing client pub doc -> skips duplicate queue creation while updating checklist_weeks
+  await workforce.syncPublication(db, week, Date.parse('2027-01-04T09:00:00+07:00'), false);
+  assert.ok(db.store.has('meda_checklist_weeks/' + week));
+  const queuedPubDocs = [...db.store.entries()].filter(([k, v]) => k.startsWith('meda_zalo_queue/') && v.eventType === 'published');
+  assert.equal(queuedPubDocs.length, 1);
+
+  const formActivated = await checklist.activateChecklist(db, 'new_form_id_123', 2000, {
+    publishedUrl: 'https://docs.google.com/forms/d/e/1FAIpQLSf_demo/viewform',
+  });
+  assert.equal(formActivated, 2000);
+  assert.equal(db.store.get('meda_operations/checklist').formId, 'new_form_id_123');
 });

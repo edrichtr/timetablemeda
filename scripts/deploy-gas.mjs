@@ -130,6 +130,32 @@ async function main() {
     try { json = JSON.parse(text); } catch { /* ignore */ }
     if (res.ok && json?.ok === true && json?.data?.service === 'meda-zalo-proxy') {
       console.log('HEALTH_CHECK=OK', JSON.stringify(json));
+      console.log('WORKER_STATUS=' + JSON.stringify(json.data.worker || {}));
+      if (json.data.hasBotToken && json.data.hasChatId && (!json.data.worker?.enabled || json.data.worker?.intervalMinutes !== 5)) {
+        console.log('6. Đang kích hoạt tự động worker nền 24/7 trên Apps Script...');
+        try {
+          const actRes = await fetch(execUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'workerControl',
+              mode: 'enable',
+              secret: process.env.MEDA_WEBHOOK_SECRET || undefined,
+            }),
+            redirect: 'follow',
+          });
+          const actText = await actRes.text();
+          let actJson = null;
+          try { actJson = JSON.parse(actText); } catch { /* ignore */ }
+          if (actRes.ok && actJson?.ok) {
+            console.log('WORKER_ACTIVATED=OK', JSON.stringify(actJson.data));
+          } else {
+            console.log('WORKER_ACTIVATED=WARN (HTTP ' + (actJson?.status || actRes.status) + ')', actJson?.error || actText.slice(0, 200));
+          }
+        } catch (actErr) {
+          console.log('WORKER_ACTIVATED=ERR', actErr?.message || actErr);
+        }
+      }
     } else if (res.status === 403 || /<!DOCTYPE|<html/i.test(text)) {
       console.log('HEALTH_CHECK=AUTH_REQUIRED (HTTP ' + res.status + ') — Với project mới, hãy mở Editor ở link trên -> Triển khai > Quản lý các tệp triển khai > Chỉnh sửa -> Triển khai & bấm Xem lại quyền (Cho phép) 1 lần đầu để kích hoạt quyền Anyone.');
     } else {

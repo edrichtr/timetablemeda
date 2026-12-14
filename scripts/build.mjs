@@ -46,6 +46,7 @@ await build({
   footer: { js: [
     'function medaInstall() { return MedaAutomation.install(); }',
     'function medaEnableZaloWorker() { return MedaAutomation.enableZaloWorker(); }',
+    'function medaRunCycleOnce() { return MedaAutomation.runCycleOnce(); }',
     'function medaListQuestions() { return MedaAutomation.listQuestions(); }',
     'function medaOnChecklistSubmit(event) { return MedaAutomation.onSubmit(event); }',
     'function medaScheduledWork(event) { return MedaAutomation.scheduledWork(event); }',

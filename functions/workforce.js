@@ -177,10 +177,12 @@ async function syncPublication(db, week, now = Date.now(), refreshStaff = false)
     }
     if ((!old && !version) || (!refreshStaff && old?.version === version)) return;
     if (refreshStaff && old?.version === version) changedAt = now;
-    const [staff, settings, zaloSnap] = await Promise.all([
+    const pubAt = publication.exists ? publication.get('at') : null;
+    const [staff, settings, zaloSnap, clientPubSnap] = await Promise.all([
       tx.get(db.collection('meda_staff')),
       tx.get(settingsRef(db)),
       tx.get(zaloPublicRef(db)),
+      pubAt != null ? tx.get(db.doc('meda_zalo_queue/pub_' + week + '_' + pubAt)) : Promise.resolve(null),
     ]);
     if (publication.exists) {
       cells = Object.fromEntries(Object.entries(publication.get('assignments')).map(([slot, people]) =>
@@ -195,7 +197,8 @@ async function syncPublication(db, week, now = Date.now(), refreshStaff = false)
       nextCheckAt: nextCheckAt(items, trackingStart),
       nextOpenCheckAt: nextOpenCheckAt(items, trackingStart),
     });
-    if (publication.exists && version !== old?.version && isZaloEventEnabled(zaloSnap.data(), 'schedulePublished')) {
+    if (publication.exists && version !== old?.version && !clientPubSnap?.exists &&
+        isZaloEventEnabled(zaloSnap.data(), 'schedulePublished')) {
       const names = Object.fromEntries(Object.entries(cells).map(([slot, regs]) => [slot, regs.map(reg => reg.name)]));
       const note = unmatched.length ? '\n\nChưa ghép được mã nhân viên: ' + unmatched.join(', ') : '';
       tx.create(

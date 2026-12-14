@@ -19,7 +19,7 @@ async function activateChecklist(db, formId, now, { replacesFormId, publishedUrl
   const ref = settingsRef(db);
   const activatedAt = await db.runTransaction(async tx => {
     const current = (await tx.get(ref)).data();
-    if (current && current.formId !== formId && current.formId !== replacesFormId) return null;
+    if (current?.formId && current.formId !== formId && current.formId !== replacesFormId) return null;
     const formActivatedAt = current?.formId === formId ? current.formActivatedAt ?? current.activatedAt : now;
     const settings = { formId, formActivatedAt, activatedAt: current?.activatedAt ?? now, matchingEnabled,
       matchingSince: matchingEnabled ? checklistTrackingStart(current) ?? now : null };

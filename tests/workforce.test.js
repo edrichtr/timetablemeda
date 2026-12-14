@@ -139,11 +139,32 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
     }],
   ]);
 
+  const activeTriggers = [];
+  let triggerSeq = 0;
+
   const context = {
     ScriptApp: {
       getOAuthToken: () => 'oauth-demo-token',
-      getProjectTriggers: () => [],
-      newTrigger: () => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => {} }) }) }),
+      getProjectTriggers: () => activeTriggers.map(t => ({
+        getHandlerFunction: () => t.fn,
+        getUniqueId: () => t.id,
+        _meta: t,
+      })),
+      deleteTrigger: trigger => {
+        const id = trigger.getUniqueId();
+        const idx = activeTriggers.findIndex(t => t.id === id);
+        if (idx >= 0) activeTriggers.splice(idx, 1);
+      },
+      newTrigger: fn => ({
+        timeBased: () => ({
+          everyMinutes: mins => ({
+            create: () => activeTriggers.push({ id: 'trg_' + (++triggerSeq), fn, everyMinutes: mins }),
+          }),
+          after: ms => ({
+            create: () => activeTriggers.push({ id: 'trg_' + (++triggerSeq), fn, afterMs: ms }),
+          }),
+        }),
+      }),
     },
     LockService: {
       getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }),
@@ -166,6 +187,27 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
     },
     UrlFetchApp: {
       fetch: (url, opts) => {
+        if (url.endsWith(':runQuery')) {
+          const req = JSON.parse(opts.payload || '{}').structuredQuery || {};
+          const filter = req.where?.fieldFilter;
+          const field = filter?.field?.fieldPath;
+          const op = filter?.op;
+          const val = filter?.value;
+          const rows = [];
+          for (const [k, doc] of fsDocs.entries()) {
+            if (!k.startsWith('meda_zalo_queue/')) continue;
+            const f = doc.fields || {};
+            let match = true;
+            if (field === 'status' && op === 'EQUAL') {
+              match = f.status?.stringValue === val?.stringValue;
+            } else if (field === 'nextAttemptAt' && op === 'LESS_THAN_OR_EQUAL') {
+              const num = f.nextAttemptAt?.integerValue != null ? Number(f.nextAttemptAt.integerValue) : null;
+              match = num !== null && num <= Number(val?.integerValue);
+            }
+            if (match) rows.push({ document: doc });
+          }
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify(rows) };
+        }
         if (url.includes('/meda_zalo_queue/')) {
           const docId = decodeURIComponent(url.split('/meda_zalo_queue/')[1].split('?')[0]);
           const method = String(opts?.method || 'get').toLowerCase();
@@ -194,13 +236,16 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
   const post = body => JSON.parse(context.doPost({ postData: { contents: JSON.stringify(body) } }).getContent());
 
   assert.equal(typeof context.medaEnableZaloWorker, 'function');
+  assert.equal(typeof context.medaRunCycleOnce, 'function');
 
-  // 1. doGet health check (exposes only boolean readiness, never secrets)
+  // 1. doGet health check (exposes only boolean readiness and worker status, never secrets)
   const getRes = JSON.parse(context.doGet({}).getContent());
   assert.equal(getRes.ok, true);
   assert.equal(getRes.data.service, 'meda-zalo-proxy');
   assert.equal(getRes.data.hasBotToken, false);
   assert.equal(getRes.data.hasChatId, false);
+  assert.equal(getRes.data.worker.enabled, false);
+  assert.equal(getRes.data.worker.triggerCount, 0);
 
   // 2. Incoming Zalo Webhook push auto-captures chat ID without requiring secret
   scriptProps.set('MEDA_WEBHOOK_SECRET', 'my-secret');
@@ -332,4 +377,47 @@ test('the built Apps Script doGet/doPost proxies getUpdates, sendMessage, and ca
   const getAfter = JSON.parse(context.doGet({}).getContent());
   assert.equal(getAfter.data.hasBotToken, true);
   assert.equal(getAfter.data.hasChatId, true);
+  // syncConfig automatically activated a single 5-minute 24/7 trigger without duplicating
+  assert.equal(getAfter.data.worker.enabled, true);
+  assert.equal(getAfter.data.worker.intervalMinutes, 5);
+  assert.equal(getAfter.data.worker.triggerCount, 1);
+
+  // 8. workerControl enforces secret, disables, enables without duplicates, and runNow flushes due docs + queues one-shot cycle
+  const unauthCtrl = post({ action: 'workerControl', mode: 'disable' });
+  assert.equal(unauthCtrl.ok, false);
+  assert.equal(unauthCtrl.status, 403);
+
+  const disableCtrl = post({ action: 'workerControl', mode: 'disable', secret: 'my-secret' });
+  assert.equal(disableCtrl.ok, true);
+  assert.equal(disableCtrl.data.worker.enabled, false);
+  assert.equal(disableCtrl.data.worker.triggerCount, 0);
+
+  const enableCtrl1 = post({ action: 'workerControl', mode: 'enable', secret: 'my-secret' });
+  assert.equal(enableCtrl1.ok, true);
+  assert.equal(enableCtrl1.data.worker.enabled, true);
+  assert.equal(enableCtrl1.data.worker.triggerCount, 1);
+  assert.equal(enableCtrl1.data.worker.intervalMinutes, 5);
+  assert.equal(activeTriggers.filter(t => t.fn === 'medaScheduledWork').length, 1);
+  assert.equal(activeTriggers.filter(t => t.fn === 'medaRunCycleOnce').length, 1);
+
+  const enableCtrl2 = post({ action: 'workerControl', mode: 'enable', secret: 'my-secret' });
+  assert.equal(enableCtrl2.data.worker.triggerCount, 1);
+
+  fsDocs.set('meda_zalo_queue/q_emp_2', {
+    name: 'projects/lichlammeda/databases/(default)/documents/meda_zalo_queue/q_emp_2',
+    fields: {
+      status: { stringValue: 'queued' },
+      target: { stringValue: 'admin' },
+      nextPart: { integerValue: '0' },
+      attempts: { integerValue: '0' },
+      nextAttemptAt: { integerValue: String(Date.now() - 1000) },
+      parts: { arrayValue: { values: [{ stringValue: 'Tin chờ quét ngay' }] } },
+      fullText: { stringValue: 'Tin chờ quét ngay' },
+    },
+  });
+  const runNowCtrl = post({ action: 'workerControl', mode: 'runNow', secret: 'my-secret', force: false });
+  assert.equal(runNowCtrl.ok, true);
+  assert.equal(runNowCtrl.data.flushed.delivered, 1);
+  assert.equal(runNowCtrl.data.scheduledCycle, true);
+  assert.equal(fsDocs.get('meda_zalo_queue/q_emp_2').fields.status.stringValue, 'sent');
 });

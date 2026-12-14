@@ -610,7 +610,7 @@ var MedaAutomation = (() => {
           tx.update(ref, { nextAttemptAt: now + CLAIM_MS, lease });
           return record;
         });
-        if (!entry) return;
+        if (!entry) return false;
         const update = (fields) => db.runTransaction(async (tx) => {
           if ((await tx.get(ref)).get("lease") !== lease) return false;
           tx.update(ref, fields);
@@ -631,7 +631,7 @@ var MedaAutomation = (() => {
                 status: "sent",
                 lastError: null
               });
-              return;
+              return true;
             }
             if (!await update({ nextPart: cursor })) return;
           }
@@ -820,10 +820,12 @@ var MedaAutomation = (() => {
           }
           if (!old && !version || !refreshStaff && old?.version === version) return;
           if (refreshStaff && old?.version === version) changedAt = now;
-          const [staff, settings, zaloSnap] = await Promise.all([
+          const pubAt = publication.exists ? publication.get("at") : null;
+          const [staff, settings, zaloSnap, clientPubSnap] = await Promise.all([
             tx.get(db.collection("meda_staff")),
             tx.get(settingsRef(db)),
-            tx.get(zaloPublicRef(db))
+            tx.get(zaloPublicRef(db)),
+            pubAt != null ? tx.get(db.doc("meda_zalo_queue/pub_" + week + "_" + pubAt)) : Promise.resolve(null)
           ]);
           if (publication.exists) {
             cells = Object.fromEntries(Object.entries(publication.get("assignments")).map(([slot, people]) => [slot, Array.isArray(people) ? people.filter((person) => typeof person?.name === "string") : []]));
@@ -837,7 +839,7 @@ var MedaAutomation = (() => {
             nextCheckAt: nextCheckAt(items, trackingStart),
             nextOpenCheckAt: nextOpenCheckAt(items, trackingStart)
           });
-          if (publication.exists && version !== old?.version && isZaloEventEnabled(zaloSnap.data(), "schedulePublished")) {
+          if (publication.exists && version !== old?.version && !clientPubSnap?.exists && isZaloEventEnabled(zaloSnap.data(), "schedulePublished")) {
             const names = Object.fromEntries(Object.entries(cells).map(([slot, regs]) => [slot, regs.map((reg) => reg.name)]));
             const note = unmatched.length ? "\n\nCh\u01B0a gh\xE9p \u0111\u01B0\u1EE3c m\xE3 nh\xE2n vi\xEAn: " + unmatched.join(", ") : "";
             tx.create(
@@ -1265,7 +1267,7 @@ var MedaAutomation = (() => {
         const ref = settingsRef(db);
         const activatedAt = await db.runTransaction(async (tx) => {
           const current = (await tx.get(ref)).data();
-          if (current && current.formId !== formId && current.formId !== replacesFormId) return null;
+          if (current?.formId && current.formId !== formId && current.formId !== replacesFormId) return null;
           const formActivatedAt = current?.formId === formId ? current.formActivatedAt ?? current.activatedAt : now;
           const settings = {
             formId,
@@ -1695,7 +1697,7 @@ var MedaAutomation = (() => {
   var require_apps_script_entry = __commonJS({
     "scripts/apps-script-entry.cjs"(exports, module) {
       var { createFirestore, timestamp, encodeFields, decodeFields } = require_firestore_rest();
-      var { workSlot, maintainRegistrationWindow, pollRegistrations } = require_spark_operations();
+      var { maintainRegistrationWindow, pollRegistrations } = require_spark_operations();
       var { activateChecklist, recordSubmission } = require_checklist();
       var { checklistResponderUrl: checklistResponderUrl2 } = (init_checklist_form_url(), __toCommonJS(checklist_form_url_exports));
       var { syncCurrentPublications, reviewRegistrationDeadline, reviewMissingChecklists } = require_workforce();
@@ -1704,6 +1706,16 @@ var MedaAutomation = (() => {
       var PROJECT = "lichlammeda";
       var TIME_ZONE = "Asia/Ho_Chi_Minh";
       var MINUTE = 6e4;
+      var WORKER_INTERVAL_MIN = 5;
+      var MIN_CYCLE_GAP_MS = 45 * 1e3;
+      var WORKER_KEYS = {
+        interval: "MEDA_WORKER_INTERVAL_MIN",
+        lastRunAt: "MEDA_WORKER_LAST_RUN_AT",
+        lastOkAt: "MEDA_WORKER_LAST_OK_AT",
+        lastError: "MEDA_WORKER_LAST_ERROR",
+        runCount: "MEDA_WORKER_RUN_COUNT",
+        lastDelivered: "MEDA_WORKER_LAST_DELIVERED"
+      };
       var FIELDS = {
         employee: ["EMPLOYEE_ITEM_ID", [
           "M\xE3 nh\xE2n vi\xEAn",
@@ -2033,9 +2045,7 @@ var MedaAutomation = (() => {
         for (const trigger of submitTriggers) {
           if (trigger.getTriggerSourceId() !== id) ScriptApp.deleteTrigger(trigger);
         }
-        if (!triggers.some((trigger) => trigger.getHandlerFunction() === "medaScheduledWork")) {
-          ScriptApp.newTrigger("medaScheduledWork").timeBased().everyMinutes(1).create();
-        }
+        ensureScheduledTrigger(props, { scheduleImmediate: false });
         console.log("\u0110\xE3 b\u1EADt Apps Script cho " + googleForm.getTitle() + ". URL d\xE0nh cho nh\xE2n vi\xEAn " + publishedUrl);
         if (!matchingEnabled) {
           const missing = Object.keys(FIELDS).filter((key) => fields[key] == null).map((key) => FIELDS[key][0]);
@@ -2063,42 +2073,128 @@ var MedaAutomation = (() => {
         }
         props.setProperty("MEDA_CHECKLIST_CURSOR", String(now));
       }
+      async function ensureWebChecklistTracking(db, now) {
+        const ref = db.doc("meda_operations/checklist");
+        const existing = await ref.get();
+        if (existing.exists) return;
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (snap.exists) return;
+          tx.create(ref, {
+            activatedAt: now,
+            matchingEnabled: true,
+            matchingSince: now,
+            source: "web-worker"
+          });
+        });
+      }
+      function getWorkerStatus(props) {
+        let triggerCount = 0;
+        let triggerError = "";
+        try {
+          triggerCount = ScriptApp.getProjectTriggers().filter((trigger) => trigger.getHandlerFunction() === "medaScheduledWork").length;
+        } catch (err) {
+          triggerError = String(err?.message || err || "");
+        }
+        const storedInterval = Number(props.getProperty(WORKER_KEYS.interval)) || WORKER_INTERVAL_MIN;
+        const lastRunAt = Number(props.getProperty(WORKER_KEYS.lastRunAt)) || null;
+        const lastOkAt = Number(props.getProperty(WORKER_KEYS.lastOkAt)) || null;
+        const lastError = props.getProperty(WORKER_KEYS.lastError) || triggerError || "";
+        const runCount = Number(props.getProperty(WORKER_KEYS.runCount)) || 0;
+        const rawDelivered = props.getProperty(WORKER_KEYS.lastDelivered);
+        const lastDelivered = rawDelivered != null && rawDelivered !== "" ? Number(rawDelivered) : 0;
+        return {
+          enabled: triggerCount > 0,
+          intervalMinutes: triggerCount > 0 ? storedInterval : WORKER_INTERVAL_MIN,
+          triggerCount,
+          lastRunAt,
+          lastOkAt,
+          lastError,
+          runCount,
+          lastDelivered
+        };
+      }
+      function scheduleImmediateCycle(triggers = ScriptApp.getProjectTriggers()) {
+        for (const trigger of triggers) {
+          if (trigger.getHandlerFunction() === "medaRunCycleOnce") ScriptApp.deleteTrigger(trigger);
+        }
+        ScriptApp.newTrigger("medaRunCycleOnce").timeBased().after(1e3).create();
+      }
+      function ensureScheduledTrigger(props, { scheduleImmediate = false } = {}) {
+        const now = Date.now();
+        if (!props.getProperty("MEDA_ACTIVATED_AT")) props.setProperty("MEDA_ACTIVATED_AT", String(now));
+        if (!props.getProperty("MEDA_REGISTRATION_CURSOR")) props.setProperty("MEDA_REGISTRATION_CURSOR", String(now));
+        const triggers = ScriptApp.getProjectTriggers();
+        const existingWork = triggers.filter((trigger) => trigger.getHandlerFunction() === "medaScheduledWork");
+        const storedInterval = Number(props.getProperty(WORKER_KEYS.interval));
+        if (existingWork.length !== 1 || storedInterval !== WORKER_INTERVAL_MIN) {
+          for (const trigger of existingWork) ScriptApp.deleteTrigger(trigger);
+          ScriptApp.newTrigger("medaScheduledWork").timeBased().everyMinutes(WORKER_INTERVAL_MIN).create();
+          props.setProperty(WORKER_KEYS.interval, String(WORKER_INTERVAL_MIN));
+        }
+        if (scheduleImmediate) scheduleImmediateCycle(triggers);
+      }
+      function disableScheduledTrigger() {
+        for (const trigger of ScriptApp.getProjectTriggers()) {
+          const fn = trigger.getHandlerFunction();
+          if (fn === "medaScheduledWork" || fn === "medaRunCycleOnce") {
+            ScriptApp.deleteTrigger(trigger);
+          }
+        }
+      }
+      async function runCycleOnce() {
+        for (const trigger of ScriptApp.getProjectTriggers()) {
+          if (trigger.getHandlerFunction() === "medaRunCycleOnce") ScriptApp.deleteTrigger(trigger);
+        }
+        return scheduledWork(null);
+      }
       async function scheduledWork(event) {
         const lock = LockService.getScriptLock();
         if (!lock.tryLock(5e3)) return;
+        const props = settings();
         try {
-          const props = settings();
           const now = Date.now();
+          props.setProperty(WORKER_KEYS.lastRunAt, String(now));
           const db = firestore();
+          let deliveredTotal = 0;
+          const countDelivered = (deliveries) => {
+            let count = 0;
+            for (const result of deliveries || []) {
+              if (result.status === "fulfilled" && result.value === true) count++;
+              else if (result.status === "rejected") console.warn(result.reason?.message || result.reason);
+            }
+            return count;
+          };
           const send = zaloSender(props);
           if (send) {
             try {
-              const deliveries = await deliverPending(db, send, now);
-              for (const result of deliveries) if (result.status === "rejected") console.warn(result.reason.message);
+              deliveredTotal += countDelivered(await deliverPending(db, send, now));
             } catch (err) {
               console.warn("Zalo queue worker:", err?.message || err);
             }
           }
-          let cachedAuto = null;
-          try {
-            const rawAuto = props.getProperty("MEDA_AUTO_SCHEDULE");
-            if (rawAuto) cachedAuto = JSON.parse(rawAuto);
-          } catch {
+          const lastCycleAt = Number(props.getProperty("MEDA_LAST_CYCLE_AT")) || 0;
+          if (event && now - lastCycleAt < MIN_CYCLE_GAP_MS) {
+            props.setProperties({
+              [WORKER_KEYS.lastOkAt]: String(Date.now()),
+              [WORKER_KEYS.lastError]: "",
+              [WORKER_KEYS.runCount]: String((Number(props.getProperty(WORKER_KEYS.runCount)) || 0) + 1),
+              [WORKER_KEYS.lastDelivered]: String(deliveredTotal)
+            });
+            return;
           }
-          const slot = workSlot(now, cachedAuto);
-          if (event && Number(props.getProperty("MEDA_WORK_SLOT")) >= slot) return;
           let activatedAt = Number(props.getProperty("MEDA_ACTIVATED_AT"));
           if (!activatedAt) {
             activatedAt = now;
             props.setProperty("MEDA_ACTIVATED_AT", String(activatedAt));
           }
-          props.setProperty("MEDA_WORK_SLOT", String(slot));
           const previousReview = props.getProperty("MEDA_REGISTRATION_REVIEW");
           const cycle = await maintainRegistrationWindow(db, now, previousReview);
           if (cycle.reviewed && cycle.reviewed !== previousReview) props.setProperty("MEDA_REGISTRATION_REVIEW", cycle.reviewed);
           if (cycle.config?.autoSchedule) {
             props.setProperty("MEDA_AUTO_SCHEDULE", JSON.stringify(cycle.config.autoSchedule));
           }
+          await ensureWebChecklistTracking(db, now);
           const hasFormId = /^[A-Za-z0-9_-]{5,256}$/.test(props.getProperty("MEDA_FORM_ID")?.trim() || "");
           const refreshStaff = now - Number(props.getProperty("MEDA_STAFF_REFRESH")) >= 60 * MINUTE;
           const regCursor = Number(props.getProperty("MEDA_REGISTRATION_CURSOR")) || activatedAt;
@@ -2111,8 +2207,11 @@ var MedaAutomation = (() => {
           ]);
           if (reviews[2].status === "fulfilled") await reviewMissingChecklists(db, now);
           if (send) {
-            const deliveries = await deliverPending(db, send, Date.now());
-            for (const result of deliveries) if (result.status === "rejected") console.warn(result.reason.message);
+            try {
+              deliveredTotal += countDelivered(await deliverPending(db, send, Date.now()));
+            } catch (err) {
+              console.warn("Zalo queue worker:", err?.message || err);
+            }
           }
           try {
             await syncChecklistsToSheet(db, props, now);
@@ -2120,21 +2219,25 @@ var MedaAutomation = (() => {
             console.warn("Sheet sync:", err.message);
           }
           for (const result of reviews) if (result.status === "rejected") throw result.reason;
+          props.setProperties({
+            MEDA_LAST_CYCLE_AT: String(now),
+            [WORKER_KEYS.lastOkAt]: String(Date.now()),
+            [WORKER_KEYS.lastError]: "",
+            [WORKER_KEYS.runCount]: String((Number(props.getProperty(WORKER_KEYS.runCount)) || 0) + 1),
+            [WORKER_KEYS.lastDelivered]: String(deliveredTotal)
+          });
+        } catch (err) {
+          props.setProperty(WORKER_KEYS.lastError, String(err?.message || err || "L\u1ED7i worker n\u1EC1n").slice(0, 300));
+          throw err;
         } finally {
           lock.releaseLock();
         }
       }
       async function enableZaloWorker() {
         const props = settings();
-        const now = Date.now();
-        if (!props.getProperty("MEDA_ACTIVATED_AT")) props.setProperty("MEDA_ACTIVATED_AT", String(now));
-        if (!props.getProperty("MEDA_REGISTRATION_CURSOR")) props.setProperty("MEDA_REGISTRATION_CURSOR", String(now));
-        const triggers = ScriptApp.getProjectTriggers();
-        if (!triggers.some((trigger) => trigger.getHandlerFunction() === "medaScheduledWork")) {
-          ScriptApp.newTrigger("medaScheduledWork").timeBased().everyMinutes(1).create();
-        }
-        await scheduledWork();
-        console.log("\u0110\xE3 b\u1EADt worker n\u1EC1n 1 ph\xFAt cho Zalo & m\u1EDF/\u0111\xF3ng \u0111\u01A1n t\u1EF1 \u0111\u1ED9ng.");
+        ensureScheduledTrigger(props, { scheduleImmediate: false });
+        await scheduledWork(null);
+        console.log("\u0110\xE3 b\u1EADt worker n\u1EC1n 5 ph\xFAt (24/7) cho Zalo & m\u1EDF/\u0111\xF3ng \u0111\u01A1n t\u1EF1 \u0111\u1ED9ng.");
       }
       function ensureSheet(spreadsheet, name, headers) {
         let sheet = spreadsheet.getSheetByName(name);
@@ -2341,7 +2444,8 @@ var MedaAutomation = (() => {
             service: "meda-zalo-proxy",
             hasBotToken,
             hasChatId: hasAdminChat || hasGroupChat,
-            capturedChats: readCapturedWebhookChats(props).length
+            capturedChats: readCapturedWebhookChats(props).length,
+            worker: getWorkerStatus(props)
           },
           error: null
         });
@@ -2560,7 +2664,21 @@ var MedaAutomation = (() => {
         else if (body.adminChatId === "") props.deleteProperty("ZALO_ADMIN_CHAT_ID");
         if (groupCheck.value) props.setProperty("ZALO_GROUP_CHAT_ID", groupCheck.value);
         else if (body.groupChatId === "") props.deleteProperty("ZALO_GROUP_CHAT_ID");
-        return jsonResponse({ ok: true, status: 200, data: { synced: true }, error: null });
+        const hasToken = Boolean(normalizeBotToken(props.getProperty("ZALO_BOT_TOKEN")));
+        const hasAdmin = Boolean(validateChatId(props.getProperty("ZALO_ADMIN_CHAT_ID"), { required: false }).value);
+        const hasGroup = Boolean(validateChatId(props.getProperty("ZALO_GROUP_CHAT_ID"), { required: false }).value);
+        if (hasToken && (hasAdmin || hasGroup)) {
+          try {
+            ensureScheduledTrigger(props, { scheduleImmediate: false });
+          } catch {
+          }
+        }
+        return jsonResponse({
+          ok: true,
+          status: 200,
+          data: { synced: true, worker: getWorkerStatus(props) },
+          error: null
+        });
       }
       var FS_DOCS_ROOT = "projects/" + PROJECT + "/databases/(default)/documents";
       var FS_BASE_URL = "https://firestore.googleapis.com/v1/" + FS_DOCS_ROOT;
@@ -2686,15 +2804,15 @@ var MedaAutomation = (() => {
         });
         return { delivered: true };
       }
-      function handleFlushQueueAction(props, body, { allowForce = false } = {}) {
+      function runFlushQueueSync(props, body = {}, { allowForce = false } = {}) {
         const lock = LockService.getScriptLock();
         if (!lock.tryLock(1e4)) {
-          return jsonResponse({
+          return {
             ok: false,
             status: 429,
             data: null,
             error: "H\u1EC7 th\u1ED1ng \u0111ang x\u1EED l\xFD h\xE0ng \u0111\u1EE3i kh\xE1c, th\u1EED l\u1EA1i sau v\xE0i gi\xE2y."
-          });
+          };
         }
         try {
           const now = Date.now();
@@ -2732,7 +2850,7 @@ var MedaAutomation = (() => {
           for (const doc of docsById.values()) {
             const outcome = deliverQueueRecordSync(props, doc, now, { force });
             if (outcome.configMissing) {
-              return jsonResponse({ ok: false, status: 400, data: { delivered, failed, skipped }, error: outcome.error });
+              return { ok: false, status: 400, data: { delivered, failed, skipped }, error: outcome.error };
             }
             if (outcome.delivered) delivered++;
             else if (outcome.failed) {
@@ -2742,17 +2860,52 @@ var MedaAutomation = (() => {
               skipped++;
             }
           }
-          return jsonResponse({
+          return {
             ok: failed === 0 || delivered > 0,
             status: failed > 0 && delivered === 0 ? 502 : 200,
             data: { delivered, failed, skipped, total: docsById.size },
             error: failed > 0 && delivered === 0 ? errors[0] || "G\u1EEDi tin Zalo th\u1EA5t b\u1EA1i." : null
-          });
+          };
         } catch (error) {
-          return jsonResponse({ ok: false, status: 500, data: null, error: String(error?.message || error) });
+          return { ok: false, status: 500, data: null, error: String(error?.message || error) };
         } finally {
           lock.releaseLock();
         }
+      }
+      function handleFlushQueueAction(props, body, opts) {
+        return jsonResponse(runFlushQueueSync(props, body, opts));
+      }
+      function handleWorkerControlAction(props, body) {
+        const mode = String(body.mode || "status").trim();
+        if (mode === "enable") {
+          ensureScheduledTrigger(props, { scheduleImmediate: true });
+          let flushed = null;
+          try {
+            flushed = runFlushQueueSync(props, { force: false }, { allowForce: true }).data;
+          } catch {
+          }
+          return jsonResponse({ ok: true, status: 200, data: { worker: getWorkerStatus(props), flushed }, error: null });
+        }
+        if (mode === "disable") {
+          disableScheduledTrigger();
+          return jsonResponse({ ok: true, status: 200, data: { worker: getWorkerStatus(props) }, error: null });
+        }
+        if (mode === "runNow") {
+          const flushedRes = runFlushQueueSync(props, { force: Boolean(body.force) }, { allowForce: true });
+          let scheduledCycle = false;
+          try {
+            scheduleImmediateCycle();
+            scheduledCycle = true;
+          } catch {
+          }
+          return jsonResponse({
+            ok: flushedRes.ok,
+            status: flushedRes.status,
+            data: { worker: getWorkerStatus(props), flushed: flushedRes.data, scheduledCycle },
+            error: flushedRes.error
+          });
+        }
+        return jsonResponse({ ok: true, status: 200, data: { worker: getWorkerStatus(props) }, error: null });
       }
       function handleWebhook(e) {
         try {
@@ -2782,19 +2935,21 @@ var MedaAutomation = (() => {
           }
           if (body.action === "getUpdates") return handleGetUpdatesAction(props, body);
           if (body.action === "syncConfig") return handleSyncConfigAction(props, body);
+          if (body.action === "workerControl") return handleWorkerControlAction(props, body);
           if (body.action === "sync-sheet") return handleSyncSheetAction(props, body);
           return handleSendMessageAction(props, body);
         } catch (error) {
           return jsonResponse({ ok: false, status: 500, data: null, error: String(error?.message || error) });
         }
       }
-      module.exports = { install, enableZaloWorker, listQuestions, onSubmit, scheduledWork, syncSheetNow, testZalo, handleWebhook, handleGet };
+      module.exports = { install, enableZaloWorker, runCycleOnce, listQuestions, onSubmit, scheduledWork, syncSheetNow, testZalo, handleWebhook, handleGet };
     }
   });
   return require_apps_script_entry();
 })();
 function medaInstall() { return MedaAutomation.install(); }
 function medaEnableZaloWorker() { return MedaAutomation.enableZaloWorker(); }
+function medaRunCycleOnce() { return MedaAutomation.runCycleOnce(); }
 function medaListQuestions() { return MedaAutomation.listQuestions(); }
 function medaOnChecklistSubmit(event) { return MedaAutomation.onSubmit(event); }
 function medaScheduledWork(event) { return MedaAutomation.scheduledWork(event); }

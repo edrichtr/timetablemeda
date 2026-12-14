@@ -16,6 +16,8 @@ import {
   fetchZaloUpdatesViaProxy,
   syncZaloConfigToProxy,
   flushZaloQueueViaRelay,
+  fetchZaloWorkerStatus,
+  controlZaloWorker,
   safeWebhookUrl,
   splitMessage,
   formatZaloMessage,
@@ -72,11 +74,219 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
       ['1. Sự kiện hệ thống', 'Mở đơn T7 · Đóng T2 · Đăng ký · Checklist 30p'],
       ['2. Hàng đợi & Chia tin', 'Chống trùng · Tách <= 2000 ký tự'],
       ['3. Kết nối API & Mã ID', 'Zalo Bot API trực tiếp / Apps Script'],
-      ['4. Chatbot Zalo', 'Gửi tới Mã ID Admin & Nhóm'],
+      ['4. Tự động 24/7', 'Apps Script quét & gửi mỗi 5 phút dù tắt máy'],
     ].map(([title, desc]) =>
       h('div', { class: 'zalo-step' }, h('strong', {}, title), h('small', {}, desc))
     ),
   );
+
+  let workerState = {
+    loading: false,
+    checkedAt: null,
+    hasBotToken: false,
+    hasChatId: false,
+    worker: null,
+    error: '',
+  };
+  let lastCheckedRelayUrl = '';
+  const workerCard = h('div', { id: 'zalo-worker-card', class: 'zalo-conn-card', role: 'status' });
+
+  function activeRelayUrl() {
+    return (unlockedDocId && safeWebhookUrl(webhookUrlInput.value)) ||
+      safeWebhookUrl(opsConfig.webhookUrl) ||
+      safeWebhookUrl(publicConfig.relayUrl) ||
+      '';
+  }
+
+  async function refreshWorkerStatus({ silent = false } = {}) {
+    const relayUrl = activeRelayUrl();
+    if (!relayUrl) {
+      renderWorkerCard();
+      return;
+    }
+    lastCheckedRelayUrl = relayUrl;
+    workerState = { ...workerState, loading: true, error: '' };
+    renderWorkerCard();
+    try {
+      const res = await fetchZaloWorkerStatus(relayUrl);
+      if (closed) return;
+      if (!res.ok) {
+        workerState = {
+          loading: false,
+          checkedAt: Date.now(),
+          hasBotToken: false,
+          hasChatId: false,
+          worker: null,
+          error: res.error || 'Không kiểm tra được Worker 24/7.',
+        };
+        if (!silent) toast('Chưa kiểm tra được Worker 24/7: ' + workerState.error, true);
+      } else {
+        workerState = {
+          loading: false,
+          checkedAt: Date.now(),
+          hasBotToken: res.hasBotToken,
+          hasChatId: res.hasChatId,
+          worker: res.worker,
+          error: '',
+        };
+      }
+    } catch (err) {
+      if (closed) return;
+      workerState = {
+        loading: false,
+        checkedAt: Date.now(),
+        hasBotToken: false,
+        hasChatId: false,
+        worker: null,
+        error: String(err?.message || 'Lỗi kết nối Apps Script'),
+      };
+      if (!silent) toast('Lỗi kiểm tra Worker 24/7: ' + workerState.error, true);
+    } finally {
+      if (!closed) renderWorkerCard();
+    }
+  }
+
+  function renderWorkerCard() {
+    const relayUrl = activeRelayUrl();
+    const w = workerState.worker;
+    let badgeText = '🟡 Chưa kiểm tra Worker 24/7';
+    let badgeCls = 'status-warning';
+    let detail = 'Bấm "🔄 Kiểm tra" để xem trạng thái trigger chạy ngầm 24/7 trên Google Apps Script.';
+
+    if (!relayUrl) {
+      badgeText = '⚪ Chưa gắn URL Apps Script Proxy';
+      badgeCls = 'status-muted';
+      detail = 'Mở khóa khu vực Zalo bên dưới và dán URL Apps Script Web App (/exec) để hệ thống tự chạy ngầm 24/7 không cần mở trình duyệt.';
+    } else if (workerState.loading) {
+      badgeText = '⏳ Đang kiểm tra Worker 24/7…';
+      badgeCls = 'status-muted';
+      detail = 'Đang kết nối tới Google Apps Script (/exec)…';
+    } else if (workerState.error) {
+      badgeText = '🔴 Chưa kết nối được Worker 24/7';
+      badgeCls = 'status-failed';
+      detail = workerState.error;
+    } else if (w?.enabled) {
+      const interval = w.intervalMinutes || 5;
+      if (!workerState.hasBotToken || !workerState.hasChatId) {
+        badgeText = '🟡 Worker 24/7 đang bật — thiếu Token/ID';
+        badgeCls = 'status-warning';
+        detail = 'Apps Script chạy mỗi ' + interval + ' phút nhưng chưa đủ API Token hoặc Mã ID nhận tin (mở khóa Zalo và bấm Lưu kết nối).';
+      } else {
+        badgeText = '🟢 Tự động 24/7 đang chạy (mỗi ' + interval + ' phút)';
+        badgeCls = 'status-locked';
+        detail = [
+          'Đã chạy ' + (w.runCount || 0) + ' lượt',
+          w.lastOkAt ? 'Thành công gần nhất: ' + fmtDateTime(w.lastOkAt) : (w.lastRunAt ? 'Chạy gần nhất: ' + fmtDateTime(w.lastRunAt) : 'Đang chờ lượt chạy kế tiếp'),
+          w.lastDelivered ? 'Đã gửi gần nhất: ' + w.lastDelivered + ' tin' : null,
+        ].filter(Boolean).join(' · ');
+      }
+    } else if (workerState.checkedAt) {
+      badgeText = '🔴 Worker 24/7 chưa bật';
+      badgeCls = 'status-failed';
+      detail = unlockedDocId
+        ? 'Trigger chạy ngầm trên Apps Script chưa bật. Bấm "🟢 Bật tự động 24/7" để kích hoạt chạy liên tục dù tắt trình duyệt.'
+        : 'Hãy mở khóa khu vực Zalo để bật Worker tự động 24/7 trên Apps Script.';
+    }
+
+    const actions = [];
+    if (relayUrl) {
+      actions.push(h('button', {
+        type: 'button',
+        id: 'zalo-worker-check-btn',
+        class: 'btn btn-outline btn-sm',
+        disabled: workerState.loading,
+        onclick: () => refreshWorkerStatus({ silent: false }),
+      }, '🔄 Kiểm tra'));
+
+      const runNowBtn = h('button', {
+        type: 'button',
+        id: 'zalo-worker-run-btn',
+        class: 'btn btn-accent btn-sm',
+        disabled: workerState.loading,
+        onclick: async () => {
+          runNowBtn.disabled = true;
+          runNowBtn.textContent = '⏳ Đang chạy…';
+          try {
+            if (unlockedDocId) {
+              const { ops } = readFormValues();
+              const res = await controlZaloWorker(relayUrl, {
+                mode: 'runNow',
+                secret: ops.webhookSecret,
+                force: true,
+              });
+              if (!res.ok) {
+                toast('Chưa chạy được: ' + (res.error || 'lỗi'), true, 5000);
+              } else {
+                const delivered = Number(res.flushed?.delivered || 0);
+                toast(delivered > 0
+                  ? 'Đã gửi ' + delivered + ' tin & đặt lịch quét chu kỳ nền ngay ✓'
+                  : 'Đã xả hàng đợi & đặt lịch quét chu kỳ nền trên Apps Script ✓');
+              }
+              if (res.worker) workerState = { ...workerState, worker: res.worker, checkedAt: Date.now() };
+            } else {
+              const res = await flushZaloQueueViaRelay(relayUrl, { force: false });
+              if (!res.ok) {
+                toast('Chưa xả được hàng đợi: ' + (res.error || 'lỗi'), true, 5000);
+              } else {
+                toast(res.delivered > 0
+                  ? 'Đã gửi ngay ' + res.delivered + ' tin chờ ✓'
+                  : 'Không có tin đến hạn chờ gửi.');
+              }
+              await refreshWorkerStatus({ silent: true });
+            }
+          } catch (err) {
+            toast('Lỗi gọi Apps Script: ' + (err?.message || 'lỗi'), true);
+          } finally {
+            renderWorkerCard();
+          }
+        },
+      }, '⚡ Quét & gửi ngay');
+      actions.push(runNowBtn);
+
+      if (unlockedDocId) {
+        const enableMode = w?.enabled ? 'disable' : 'enable';
+        const toggleWorkerBtn = h('button', {
+          type: 'button',
+          id: 'zalo-worker-toggle-btn',
+          class: w?.enabled ? 'btn btn-outline btn-sm' : 'btn btn-primary btn-sm',
+          disabled: workerState.loading,
+          onclick: async () => {
+            toggleWorkerBtn.disabled = true;
+            try {
+              const { ops } = readFormValues();
+              const res = await controlZaloWorker(relayUrl, {
+                mode: enableMode,
+                secret: ops.webhookSecret,
+              });
+              if (!res.ok) {
+                toast('Không cập nhật được Worker 24/7: ' + (res.error || 'lỗi'), true, 5000);
+              } else {
+                workerState = { ...workerState, worker: res.worker, checkedAt: Date.now(), error: '' };
+                toast(enableMode === 'enable'
+                  ? 'Đã bật Worker tự động 24/7 (chạy mỗi 5 phút) ✓'
+                  : 'Đã tạm tắt trigger chạy ngầm 24/7.');
+              }
+            } catch (err) {
+              toast('Lỗi điều khiển Worker 24/7: ' + (err?.message || 'lỗi'), true);
+            } finally {
+              renderWorkerCard();
+            }
+          },
+        }, w?.enabled ? '⏸️ Tạm tắt 24/7' : '🟢 Bật tự động 24/7');
+        actions.push(toggleWorkerBtn);
+      }
+    }
+
+    workerCard.replaceChildren(
+      h('div', { class: 'zalo-queue-head' },
+        h('strong', {}, '🤖 Tự động chạy ngầm 24/7 (Apps Script Cloud)'),
+        h('span', { class: 'status-indicator ' + badgeCls }, badgeText),
+      ),
+      h('p', { class: 'text-sm text-secondary', style: 'margin: 6px 0 0;' }, detail),
+      w?.lastError && h('p', { class: 'field-error text-sm', style: 'margin: 4px 0 0;' }, 'Lỗi lượt chạy gần nhất: ' + w.lastError),
+      actions.length > 0 && h('div', { class: 'form-actions', style: 'margin-top: 10px;' }, ...actions),
+    );
+  }
 
   const connStatusBox = h('div', { id: 'zalo-conn-status', class: 'zalo-conn-card', role: 'status' });
 
@@ -563,7 +773,7 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
     let proxySyncError = '';
     if (safeWebhookUrl(ops.webhookUrl)) {
       try {
-        await syncZaloConfigToProxy({
+        const syncRes = await syncZaloConfigToProxy({
           webhookUrl: ops.webhookUrl,
           webhookSecret: ops.webhookSecret,
           apiEndpoint: ops.apiEndpoint,
@@ -572,11 +782,22 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
           groupChatId: ops.groupChatId,
         });
         proxySynced = true;
+        if (syncRes?.data?.worker) {
+          workerState = {
+            ...workerState,
+            checkedAt: Date.now(),
+            hasBotToken: Boolean(ops.botToken) || workerState.hasBotToken,
+            hasChatId: Boolean(ops.adminChatId || ops.groupChatId) || workerState.hasChatId,
+            worker: syncRes.data.worker,
+            error: '',
+          };
+        }
       } catch (err) {
         proxySyncError = String(err?.message || err || 'Lỗi đồng bộ Apps Script');
       }
     }
     updateConnectionCard();
+    renderWorkerCard();
     if (showToast) {
       if (proxySyncError) {
         toast('Đã lưu trên Firebase, nhưng đồng bộ sang Apps Script lỗi: ' + proxySyncError, true, 5000);
@@ -1327,10 +1548,12 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
     if (!unlockedDocId) {
       vaultHost.replaceChildren(lockSection);
       refreshLockoutState();
+      renderWorkerCard();
       return;
     }
     changePassForm.classList.toggle('flow-hidden', !changePassOpen);
     vaultHost.replaceChildren(unlockedBar, changePassForm, connStatusBox, configForm, quickActions);
+    renderWorkerCard();
   }
 
   const guide = h('details', { class: 'zalo-guide' },
@@ -1339,12 +1562,13 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
       h('li', {}, 'Mở Google Apps Script -> dán toàn bộ code trong file scripts/google-form-checklist.gs -> chọn Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone).'),
       h('li', {}, 'Sao chép URL kết thúc bằng /exec dán vào ô "Webhook Relay URL (Apps Script /exec)" để trình duyệt gọi qua proxy bỏ qua CORS.'),
       h('li', {}, 'Dán API Token của Chatbot Zalo vào ô Token -> mở Zalo nhắn 1 tin bất kỳ (VD: "hello") cho Bot -> bấm "🔍 Lấy mã ID từ Bot" để gán nhanh Admin Chat ID / Nhóm ID.'),
-      h('li', {}, 'Bấm "⚡ Lưu & Gửi tin thử kết nối" để xác nhận tin nhắn đi thẳng về Zalo (nếu Bot đang bật Webhook trỏ về Apps Script, hệ thống vẫn tự ghi nhận Chat ID khi có tin nhắn gửi tới Bot).'),
+      h('li', {}, 'Bấm "💾 Lưu kết nối API & Mã ID" rồi "⚡ Lưu & Gửi tin thử kết nối": Apps Script tự kích hoạt chạy ngầm 24/7 mỗi 5 phút (mở/đóng đơn tuần, cảnh báo muộn >30p đầu ca, xả hàng đợi & đồng bộ Google Sheet) ngay cả khi tắt trình duyệt.'),
     ),
   );
 
   container.replaceChildren(
     pipeline,
+    workerCard,
     vaultHost,
     h('h3', {}, 'Hàng đợi & Nhật ký gửi Chatbot Zalo'),
     queueSummary,
@@ -1361,6 +1585,11 @@ export function mountZaloView(api, getContext = () => ({}), onVaultChange = () =
     if (closed) return;
     publicConfig = normalizeZaloPublic(data);
     if (unlockedDocId && !formDirty) applyFormValues();
+    renderWorkerCard();
+    const relayUrl = activeRelayUrl();
+    if (relayUrl && relayUrl !== lastCheckedRelayUrl) {
+      refreshWorkerStatus({ silent: true });
+    }
   }, () => {});
 
   const stopQueue = api.watchZaloQueue(items => {
