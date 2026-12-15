@@ -63,7 +63,7 @@ import {
   buildDailyShiftRoster,
   findMatchingEvaluation,
 } from '../js/leader-evaluation.js';
-import { monthRange, performanceSummaryRows, dailyPerformanceRows } from '../js/workforce-report.js';
+import { DAILY_CUPS_KPI, DAILY_SEEDING_KPI, monthRange, performanceSummaryRows, dailyPerformanceRows } from '../js/workforce-report.js';
 import {
   INITIAL_ZALO_VERIFY_HASH,
   deriveVaultDocId,
@@ -313,8 +313,8 @@ test('Google Sheet row formatters, CSV builder, and performance scoring work tog
   const an = summary.find(r => r.code === 'NV02');
   assert.equal(ha.openLate, 1);
   assert.equal(ha.totalLateMinutes, 10);
-  assert.equal(ha.score, 72);
-  assert.equal(ha.grade, 'Cần cải thiện'); // (0.5 * 50 + 1.0 * 40) / 0.9 = 72
+  assert.equal(ha.score, 71);
+  assert.equal(ha.grade, 'Cần cải thiện'); // (50 * 0.20 + 100 * 0.15) / 0.35 = 71
   assert.equal(an.seedingCount, 5);
   assert.equal(an.score, 100);
   assert.equal(an.grade, 'Xuất sắc');
@@ -1549,7 +1549,7 @@ test('dailyPerformanceRows + Apps Script upsertPerformanceRows cleans legacy Dat
     const finalGrid = tabs.get('DanhGia_HieuSuat')._grid;
     // 1 header + 1 migrated 2026-11 row + 2 daily 2026-12 rows + 2 monthly total 2026-12 rows = 6 rows total
     assert.equal(finalGrid.length, 6);
-    assert.equal(finalGrid[0].length, 16);
+    assert.equal(finalGrid[0].length, 18);
     assert.equal(finalGrid[0][1], 'Ngày / Tổng hợp');
     assert.equal(finalGrid[1][0], '2026-11');
     assert.equal(finalGrid[1][1], 'TỔNG THÁNG 2026-11');
@@ -1562,4 +1562,62 @@ test('dailyPerformanceRows + Apps Script upsertPerformanceRows cleans legacy Dat
   } finally {
     Object.assign(globalThis, saved);
   }
+});
+
+test('Combined performance integrates Checklist, Leader evaluation, 5 cups/day & 5 seeding/day KPIs', () => {
+  assert.equal(DAILY_CUPS_KPI, 5);
+  assert.equal(DAILY_SEEDING_KPI, 5);
+
+  const month = '2026-12';
+  const range = monthRange(month);
+  const staff = [
+    { code: 'NV01', name: 'Nguyên', active: true },
+    { code: 'NV02', name: 'Văn', active: true },
+  ];
+  const submissions = [
+    // NV01 on 2026-12-15: on-time open + close, 14 completed items, 0 seeding -> relies on Leader cupsSold = 3
+    { id: 'c1', reportType: 'dau_ca', employee: 'Nguyên', matchedCode: 'NV01', date: '2026-12-15', shift: 'C', submittedAt: 1000, status: 'on-time', assessment: { completed: 8, incomplete: 0 } },
+    { id: 'c2', reportType: 'cuoi_ca', employee: 'Nguyên', matchedCode: 'NV01', date: '2026-12-15', shift: 'T1', submittedAt: 2000, status: 'on-time', seedingCount: 0, assessment: { completed: 6, incomplete: 0 } },
+    // NV02 on 2026-12-15: on-time open + close, 6 seeding, structured dailyOrders = '7 đơn' (used as fallback when Leader cupsSold is null)
+    { id: 'c3', reportType: 'dau_ca', employee: 'Văn', matchedCode: 'NV02', date: '2026-12-15', shift: 'C', submittedAt: 3000, status: 'on-time', assessment: { completed: 8, incomplete: 0 } },
+    { id: 'c4', reportType: 'cuoi_ca', employee: 'Văn', matchedCode: 'NV02', date: '2026-12-15', shift: 'T1', submittedAt: 4000, status: 'on-time', seedingCount: 6, assessment: { completed: 6, incomplete: 0 }, structured: { dailyOrders: '7 đơn' } },
+  ];
+  const leaderEvaluations = [
+    { id: 'le1', date: '2026-12-15', employee: 'Nguyên', employeeCode: 'NV01', stage1PreShift: 'Đúng giờ', stage2Setup: 'Đạt', stage3Service: 'Chưa đạt', stage4Closing: 'Đạt', cupsSold: 3 },
+    { id: 'le2', date: '2026-12-15', employee: 'Văn', employeeCode: 'NV02', stage1PreShift: 'Đúng giờ', stage2Setup: 'Đạt', stage3Service: 'Tốt', stage4Closing: 'Đạt', cupsSold: null },
+  ];
+
+  const daily = dailyPerformanceRows(staff, { checklists: [], registrations: [], submissions, leaderEvaluations }, range, null);
+  const nv01Day = daily.find(r => r.code === 'NV01');
+  const nv02Day = daily.find(r => r.code === 'NV02');
+
+  // NV01: timely=100(0.2), quality=100(0.15), leader=85(0.3), cups=3/5=60%(0.15), seeding=0/5=0%(0.15) -> 69.5/0.95 = 73
+  assert.equal(nv01Day.leaderAvgScore, 85);
+  assert.equal(nv01Day.cupsSold, 3);
+  assert.equal(nv01Day.cupsTarget, 5);
+  assert.equal(nv01Day.cupsKpiPct, 60);
+  assert.equal(nv01Day.seedingCount, 0);
+  assert.equal(nv01Day.seedingTarget, 5);
+  assert.equal(nv01Day.seedingKpiPct, 0);
+  assert.equal(nv01Day.score, 73);
+  assert.equal(nv01Day.grade, 'Cần cải thiện');
+
+  // NV02: fallback dailyOrders 7 -> 100%, seeding 6/5 -> 100%, leader 100% -> 100/100 Xuất sắc
+  assert.equal(nv02Day.leaderAvgScore, 100);
+  assert.equal(nv02Day.cupsSold, 7);
+  assert.equal(nv02Day.cupsKpiPct, 100);
+  assert.equal(nv02Day.seedingKpiPct, 100);
+  assert.equal(nv02Day.score, 100);
+  assert.equal(nv02Day.grade, 'Xuất sắc');
+
+  const sheetRow = performanceToSheetRow(month, nv01Day);
+  assert.equal(sheetRow.length, 18);
+  assert.equal(sheetRow[13], '85,0%');
+  assert.equal(sheetRow[14], '3/5 (60%)');
+  assert.equal(sheetRow[15], '0/5 (0%)');
+  assert.equal(sheetRow[16], 73);
+
+  const monthly = performanceSummaryRows(staff, { checklists: [], registrations: [], submissions, leaderEvaluations }, range, null);
+  assert.equal(monthly.find(r => r.code === 'NV01').score, 73);
+  assert.equal(monthly.find(r => r.code === 'NV02').score, 100);
 });

@@ -1534,6 +1534,9 @@ var MedaAutomation = (() => {
     const pct = assessed ? Math.round(row.completed / assessed * 100) + "%" : "\u2014";
     const totalShifts = (row.onTime || 0) + (row.late || 0) + (row.missing || 0);
     const periodLabel = row.date ? row.date : "T\u1ED4NG TH\xC1NG " + (month || "");
+    const leaderCell = row.leaderAvgScore !== null && row.leaderAvgScore !== void 0 && Number.isFinite(Number(row.leaderAvgScore)) ? Number(row.leaderAvgScore).toFixed(1).replace(".", ",") + "%" : "\u2014";
+    const cupsCell = row.cupsTarget > 0 ? `${row.cupsSold || 0}/${row.cupsTarget} (${row.cupsKpiPct}%)` : row.cupsSold > 0 ? String(row.cupsSold) : "\u2014";
+    const seedingCell = row.seedingTarget > 0 ? `${row.seedingCount || 0}/${row.seedingTarget} (${row.seedingKpiPct}%)` : row.seedingCount > 0 ? String(row.seedingCount) : "\u2014";
     return [
       month || "",
       periodLabel,
@@ -1548,7 +1551,9 @@ var MedaAutomation = (() => {
       row.completed || 0,
       row.incomplete || 0,
       pct,
-      row.seedingCount || 0,
+      leaderCell,
+      cupsCell,
+      seedingCell,
       row.score ?? "\u2014",
       row.grade || "\u2014"
     ];
@@ -1790,7 +1795,9 @@ var MedaAutomation = (() => {
         "M\u1EE5c \u0111\u1EA1t",
         "M\u1EE5c ch\u01B0a \u0111\u1EA1t",
         "% Ho\xE0n th\xE0nh m\u1EE5c",
-        "T\u1ED5ng b\xE0i Seeding",
+        "\u0110i\u1EC3m Leader (%)",
+        "C\u1ED1c b\xE1n / KPI (5/ng\xE0y)",
+        "Seeding / KPI (5/ng\xE0y)",
         "\u0110i\u1EC3m hi\u1EC7u su\u1EA5t (/100)",
         "X\u1EBFp lo\u1EA1i"
       ];
@@ -2071,6 +2078,8 @@ var MedaAutomation = (() => {
   // js/workforce-report.js
   var workforce_report_exports = {};
   __export(workforce_report_exports, {
+    DAILY_CUPS_KPI: () => DAILY_CUPS_KPI,
+    DAILY_SEEDING_KPI: () => DAILY_SEEDING_KPI,
     dailyPerformanceRows: () => dailyPerformanceRows,
     gradeForScore: () => gradeForScore,
     monthRange: () => monthRange,
@@ -2135,6 +2144,24 @@ var MedaAutomation = (() => {
     if (score >= 60) return "C\u1EA7n c\u1EA3i thi\u1EC7n";
     return "C\u1EA3nh b\xE1o";
   }
+  function leaderEvalScore(ev = {}) {
+    if (ev.complianceRate !== null && ev.complianceRate !== void 0 && ev.complianceRate !== "" && Number.isFinite(Number(ev.complianceRate))) {
+      return Number(ev.complianceRate);
+    }
+    const s1 = ev.stage1PreShift === "\u0110\xFAng gi\u1EDD" ? 1 : ev.stage1PreShift === "\u0110i mu\u1ED9n c\xF3 ph\xE9p" ? 0.5 : 0;
+    const s2 = ev.stage2Setup === "\u0110\u1EA1t" ? 1 : 0;
+    const s3 = ev.stage3Service === "T\u1ED1t" ? 1 : ev.stage3Service === "\u0110\u1EA1t" ? 0.8 : 0.4;
+    const s4 = ev.stage4Closing === "\u0110\u1EA1t" ? 1 : 0;
+    return Math.round((s1 + s2 + s3 + s4) / 4 * 1e3) / 10;
+  }
+  function parseLeadingCups(raw) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return raw;
+    if (typeof raw === "string") {
+      const m2 = raw.trim().match(/^(\d+(?:\.\d+)?)\b/);
+      if (m2) return Number(m2[1]);
+    }
+    return null;
+  }
   function performanceSummaryRows(staff, data, range, checklistStart, now = Date.now()) {
     return collectPerformanceRows(staff, data, range, checklistStart, now, false);
   }
@@ -2149,12 +2176,21 @@ var MedaAutomation = (() => {
       if (!byName.has(k)) byName.set(k, []);
       byName.get(k).push(person);
     }
+    const resolveCode = (rawCode, rawName) => {
+      if (rawCode) return rawCode;
+      if (rawName) {
+        const matched = byName.get(nameKey(rawName)) || [];
+        if (matched.length === 1) return matched[0].code;
+      }
+      return null;
+    };
     const rows = /* @__PURE__ */ new Map();
+    const accByRow = /* @__PURE__ */ new Map();
     function employee(code, name, date = "") {
       const safeCode = code || "NAME:" + nameKey(name);
       const mapKey = perDay ? `${date}|${safeCode}` : safeCode;
       if (!rows.has(mapKey)) {
-        rows.set(mapKey, {
+        const entry = {
           ...perDay ? { date } : {},
           code: safeCode,
           name: names.get(safeCode) || name || safeCode,
@@ -2173,8 +2209,24 @@ var MedaAutomation = (() => {
           completed: 0,
           incomplete: 0,
           seedingCount: 0,
+          leaderEvalCount: 0,
+          leaderAvgScore: null,
+          cupsSold: 0,
+          cupsDays: 0,
+          cupsTarget: 0,
+          cupsKpiPct: null,
+          seedingDays: 0,
+          seedingTarget: 0,
+          seedingKpiPct: null,
           score: null,
           grade: "Ch\u01B0a c\xF3 d\u1EEF li\u1EC7u"
+        };
+        rows.set(mapKey, entry);
+        accByRow.set(entry, {
+          leaderScoreSum: 0,
+          leaderCupsByDate: /* @__PURE__ */ new Map(),
+          orderCupsByDate: /* @__PURE__ */ new Map(),
+          seedingDateSet: /* @__PURE__ */ new Set()
         });
       }
       return rows.get(mapKey);
@@ -2211,6 +2263,7 @@ var MedaAutomation = (() => {
           if (item.submittedAt != null || tracked) {
             coveredEnd.add(key);
             const row = employee(item.code, item.name, item.date);
+            accByRow.get(row).seedingDateSet.add(item.date);
             if (item.submittedAt == null) {
               row.closeMissing++;
               row.missing++;
@@ -2230,18 +2283,18 @@ var MedaAutomation = (() => {
     const seenSubKeys = /* @__PURE__ */ new Set();
     for (const sub of data.submissions || []) {
       if (!sub.date || sub.date < range.firstDay || sub.date >= range.nextMonth) continue;
-      let code = sub.matchedCode || null;
-      if (!code && sub.employee) {
-        const matched = byName.get(nameKey(sub.employee)) || [];
-        if (matched.length === 1) code = matched[0].code;
-      }
+      const code = resolveCode(sub.matchedCode || null, sub.employee);
       const safeCode = code || "NAME:" + nameKey(sub.employee);
       const seeding = Number(sub.seedingCount ?? sub.structured?.seedingCount ?? 0);
       const slotKey = [sub.date, sub.shift || "", safeCode].join("|");
       const reportType = sub.reportType || "cuoi_ca";
       let row = null;
       const getRow = () => row || (row = employee(code, sub.employee, sub.date));
-      if (Number.isFinite(seeding) && seeding > 0) getRow().seedingCount += seeding;
+      if (Number.isFinite(seeding) && seeding > 0) {
+        const target = getRow();
+        target.seedingCount += seeding;
+        accByRow.get(target).seedingDateSet.add(sub.date);
+      }
       if (reportType === "dau_ca") {
         if (!coveredOpen.has(slotKey) && !seenSubKeys.has("open|" + slotKey)) {
           seenSubKeys.add("open|" + slotKey);
@@ -2260,6 +2313,12 @@ var MedaAutomation = (() => {
       } else if (!coveredEnd.has(slotKey) && !seenSubKeys.has("end|" + slotKey)) {
         seenSubKeys.add("end|" + slotKey);
         const target = getRow();
+        const acc = accByRow.get(target);
+        acc.seedingDateSet.add(sub.date);
+        const parsedCups = parseLeadingCups(sub.structured?.dailyOrders);
+        if (parsedCups !== null) {
+          acc.orderCupsByDate.set(sub.date, Math.max(acc.orderCupsByDate.get(sub.date) || 0, parsedCups));
+        }
         if (sub.status === "late") {
           target.closeLate++;
           target.late++;
@@ -2269,6 +2328,26 @@ var MedaAutomation = (() => {
         }
         target.completed += sub.assessment?.completed ?? 0;
         target.incomplete += sub.assessment?.incomplete ?? 0;
+      } else if (reportType !== "dau_ca") {
+        const parsedCups = parseLeadingCups(sub.structured?.dailyOrders);
+        if (parsedCups !== null) {
+          const target = getRow();
+          const acc = accByRow.get(target);
+          acc.orderCupsByDate.set(sub.date, Math.max(acc.orderCupsByDate.get(sub.date) || 0, parsedCups));
+        }
+      }
+    }
+    for (const ev of data.leaderEvaluations || []) {
+      if (!ev?.date || ev.date < range.firstDay || ev.date >= range.nextMonth) continue;
+      const code = resolveCode(ev.employeeCode || null, ev.employee);
+      const row = employee(code, ev.employee || "", ev.date);
+      const acc = accByRow.get(row);
+      row.leaderEvalCount++;
+      acc.leaderScoreSum += leaderEvalScore(ev);
+      const hasCups = ev.cupsSold !== null && ev.cupsSold !== void 0 && ev.cupsSold !== "" && Number.isFinite(Number(ev.cupsSold));
+      if (hasCups) {
+        const cupsVal = Math.max(0, Number(ev.cupsSold));
+        acc.leaderCupsByDate.set(ev.date, (acc.leaderCupsByDate.get(ev.date) || 0) + cupsVal);
       }
     }
     if (!perDay) {
@@ -2281,6 +2360,22 @@ var MedaAutomation = (() => {
       }
     }
     for (const row of rows.values()) {
+      const acc = accByRow.get(row);
+      if (row.leaderEvalCount > 0) {
+        row.leaderAvgScore = Math.round(acc.leaderScoreSum / row.leaderEvalCount * 10) / 10;
+      }
+      const cupDates = /* @__PURE__ */ new Set([...acc.leaderCupsByDate.keys(), ...acc.orderCupsByDate.keys()]);
+      row.cupsDays = cupDates.size;
+      let totalCups = 0;
+      for (const d of cupDates) {
+        totalCups += acc.leaderCupsByDate.has(d) ? acc.leaderCupsByDate.get(d) : acc.orderCupsByDate.get(d);
+      }
+      row.cupsSold = Math.round(totalCups * 10) / 10;
+      row.cupsTarget = row.cupsDays * DAILY_CUPS_KPI;
+      row.cupsKpiPct = row.cupsTarget > 0 ? Math.min(100, Math.round(row.cupsSold / row.cupsTarget * 100)) : null;
+      row.seedingDays = acc.seedingDateSet.size;
+      row.seedingTarget = row.seedingDays * DAILY_SEEDING_KPI;
+      row.seedingKpiPct = row.seedingTarget > 0 ? Math.min(100, Math.round(row.seedingCount / row.seedingTarget * 100)) : null;
       const totalTimely = row.onTime + row.late + row.missing;
       const totalAssessed = row.completed + row.incomplete;
       const totalRegs = perDay ? 0 : row.registered + row.missedRegistration;
@@ -2288,32 +2383,48 @@ var MedaAutomation = (() => {
       let weightSum = 0;
       if (totalTimely > 0) {
         const timelyPct = (row.onTime + row.late * 0.5) / totalTimely * 100;
-        weighted += timelyPct * 0.5;
-        weightSum += 0.5;
+        weighted += timelyPct * 0.2;
+        weightSum += 0.2;
       }
       if (totalAssessed > 0) {
         const qualityPct = row.completed / totalAssessed * 100;
-        weighted += qualityPct * 0.4;
-        weightSum += 0.4;
+        weighted += qualityPct * 0.15;
+        weightSum += 0.15;
+      }
+      if (row.leaderAvgScore !== null) {
+        weighted += row.leaderAvgScore * 0.3;
+        weightSum += 0.3;
+      }
+      if (row.cupsKpiPct !== null) {
+        weighted += row.cupsKpiPct * 0.15;
+        weightSum += 0.15;
+      }
+      if (row.seedingKpiPct !== null) {
+        weighted += row.seedingKpiPct * 0.15;
+        weightSum += 0.15;
       }
       if (totalRegs > 0) {
         const regPct = row.registered / totalRegs * 100;
-        weighted += regPct * 0.1;
-        weightSum += 0.1;
+        weighted += regPct * 0.05;
+        weightSum += 0.05;
       }
       row.score = weightSum > 0 ? Math.round(weighted / weightSum) : null;
       row.grade = gradeForScore(row.score);
     }
     if (perDay) {
-      return [...rows.values()].filter((r) => r.onTime + r.late + r.missing > 0 || r.completed + r.incomplete > 0 || r.seedingCount > 0).sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.name.localeCompare(b.name, "vi") || a.code.localeCompare(b.code));
+      return [...rows.values()].filter(
+        (r) => r.onTime + r.late + r.missing > 0 || r.completed + r.incomplete > 0 || r.seedingCount > 0 || r.leaderEvalCount > 0 || r.cupsDays > 0 || r.seedingDays > 0
+      ).sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.name.localeCompare(b.name, "vi") || a.code.localeCompare(b.code));
     }
     return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, "vi") || a.code.localeCompare(b.code));
   }
-  var DAY, nameKey;
+  var DAY, nameKey, DAILY_CUPS_KPI, DAILY_SEEDING_KPI;
   var init_workforce_report = __esm({
     "js/workforce-report.js"() {
       DAY = 864e5;
       nameKey = (name) => String(name || "").trim().normalize("NFC").replace(/\p{Diacritic}/gu, "").replace(/[đĐ]/g, "d").replace(/\s+/g, " ").toLowerCase();
+      DAILY_CUPS_KPI = 5;
+      DAILY_SEEDING_KPI = 5;
     }
   });
 
@@ -2979,8 +3090,9 @@ var MedaAutomation = (() => {
         let hadOldLayout = false;
         if (lastRow >= 1) {
           const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0] || [];
-          if (String(headerRow[1] || "") !== String(perfHeaders[1] || "")) {
-            hadOldLayout = true;
+          const headerMismatch = perfHeaders.some((h, idx) => String(headerRow[idx] || "") !== String(h || ""));
+          if (headerMismatch) {
+            hadOldLayout = String(headerRow[1] || "") !== String(perfHeaders[1] || "");
             const hdrRange = sheet.getRange(1, 1, 1, width);
             hdrRange.setValues([perfHeaders]);
             if (typeof hdrRange.setFontWeight === "function") hdrRange.setFontWeight("bold");
@@ -3562,6 +3674,23 @@ var MedaAutomation = (() => {
           orderBy: [{ field: { fieldPath: "submittedAt" }, direction: "DESCENDING" }],
           limit: 400
         });
+        let leaderEvalDocs = [];
+        try {
+          leaderEvalDocs = fsRunQuerySync({
+            from: [{ collectionId: "meda_leader_evaluations" }],
+            where: {
+              compositeFilter: {
+                op: "AND",
+                filters: [
+                  { fieldFilter: { field: { fieldPath: "date" }, op: "GREATER_THAN_OR_EQUAL", value: fsEncodeValue(range.firstDay) } },
+                  { fieldFilter: { field: { fieldPath: "date" }, op: "LESS_THAN", value: fsEncodeValue(range.nextMonth) } }
+                ]
+              }
+            },
+            limit: 400
+          });
+        } catch {
+        }
         let connDoc = null;
         try {
           connDoc = fsGetDocSync("meda_operations/checklist");
@@ -3572,7 +3701,8 @@ var MedaAutomation = (() => {
         const perfData = {
           checklists: checklistDocs.map((d) => d.data),
           registrations: regDocs.map((d) => d.data),
-          submissions: subDocs.map((d) => ({ ...d.data, id: d.id }))
+          submissions: subDocs.map((d) => ({ ...d.data, id: d.id })),
+          leaderEvaluations: leaderEvalDocs.map((d) => ({ ...d.data, id: d.id }))
         };
         const daily = dailyPerformanceRows2(staff, perfData, range, checklistStart, now);
         const summary = performanceSummaryRows2(staff, perfData, range, checklistStart, now);

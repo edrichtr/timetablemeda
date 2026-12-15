@@ -474,9 +474,15 @@ export function formatZaloMessage(
     }
     case 'performance-report': {
       const rows = Array.isArray(payload.rows) ? (payload.rows as PerformanceSummaryRow[]) : [];
-      const lines = rows.map((r, i) =>
-        `${i + 1}. ${r.name} (${r.code}): ${r.score ?? '—'}/100đ (${r.grade}) · Đúng hạn ${r.onTime}, Muộn ${r.late}, Thiếu ${r.missing}${r.seedingCount ? `, Seeding ${r.seedingCount}` : ''}`,
-      );
+      const lines = rows.map((r, i) => {
+        const extras: string[] = [];
+        if (r.leaderAvgScore != null) extras.push(`Leader ${Number(r.leaderAvgScore).toFixed(1).replace('.', ',')}%`);
+        if (r.cupsTarget > 0) extras.push(`Cốc ${r.cupsSold}/${r.cupsTarget}`);
+        if (r.seedingTarget > 0 || r.seedingCount > 0) {
+          extras.push(r.seedingTarget > 0 ? `Seeding ${r.seedingCount}/${r.seedingTarget}` : `Seeding ${r.seedingCount}`);
+        }
+        return `${i + 1}. ${r.name} (${r.code}): ${r.score ?? '—'}/100đ (${r.grade}) · Đúng hạn ${r.onTime}, Muộn ${r.late}, Thiếu ${r.missing}${extras.length ? ', ' + extras.join(', ') : ''}`;
+      });
       return [
         tag + 'ĐÁNH GIÁ HIỆU SUẤT THÁNG ' + (payload.month || ''),
         ...(lines.length ? lines : ['Chưa có dữ liệu hiệu suất.']),

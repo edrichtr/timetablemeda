@@ -641,13 +641,13 @@ async function checkOperations(manager) {
   const queuedRegistration = (await messageRef(db, 'registration', registration.id).get()).get('parts').join('\n');
   assert.match(queuedRegistration, /Thứ 6 2026-01-02: Ca 1 tối/);
 
-  // Verify v3 PerformancePanel renders NV01 (88/100) and NV02 (45/100) for month 2025-12
+  // Verify v3 PerformancePanel renders combined score for NV01 (64/100) and NV02 (32/100) in month 2025-12
   await navAdmin(manager, 'Hiệu suất tháng').click();
   await manager.locator('#v3-perf-month').fill('2025-12');
   const firstRow = manager.locator('tbody tr', { hasText: 'NV01' });
   const secondRow = manager.locator('tbody tr', { hasText: 'NV02' });
-  await firstRow.getByText('88/100').waitFor();
-  await secondRow.getByText('45/100').waitFor();
+  await firstRow.getByText('64/100').waitFor();
+  await secondRow.getByText('32/100').waitFor();
   await snap(manager, 'admin-performance.png');
 
   // Verify v3 ChecklistsPanel renders submissions cleanly and escapes HTML/XSS payloads

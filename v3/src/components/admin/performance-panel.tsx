@@ -139,6 +139,8 @@ export function PerformancePanel({
     const totalLateMinutes = rows.reduce((acc, r) => acc + r.totalLateMinutes, 0);
     const totalMissing = rows.reduce((acc, r) => acc + r.missing, 0);
     const totalSeeding = rows.reduce((acc, r) => acc + r.seedingCount, 0);
+    const totalCups = rows.reduce((acc, r) => acc + r.cupsSold, 0);
+    const totalLeaderEvals = rows.reduce((acc, r) => acc + r.leaderEvalCount, 0);
     const seedingStaff = rows.filter(r => r.seedingCount > 0).length;
     const openTotal = totalOpenOnTime + totalOpenLate + totalOpenMissing;
     const onTimePct = openTotal > 0 ? Math.round((totalOpenOnTime / openTotal) * 100) : undefined;
@@ -150,6 +152,8 @@ export function PerformancePanel({
       totalLateMinutes,
       totalMissing,
       totalSeeding,
+      totalCups,
+      totalLeaderEvals,
       seedingStaff,
       openTotal,
       onTimePct,
@@ -190,6 +194,16 @@ export function PerformancePanel({
     ];
   }, [rows]);
 
+  const renderKpiBadge = (actual: number, target: number, pct: number | null) => {
+    if (pct === null || target <= 0) {
+      return actual > 0
+        ? <span className="text-xs font-medium">{actual}</span>
+        : <span className="text-xs text-muted-foreground">—</span>;
+    }
+    const variant = pct >= 100 ? 'success' : pct >= 60 ? 'warning' : 'destructive';
+    return <Badge variant={variant}>{actual}/{target} ({pct}%)</Badge>;
+  };
+
   const columns: ColumnDef<PerformanceSummaryRow>[] = React.useMemo(() => [
     {
       accessorKey: 'code',
@@ -219,8 +233,24 @@ export function PerformancePanel({
       header: 'Thiếu phiếu',
     },
     {
+      accessorKey: 'leaderAvgScore',
+      header: 'Leader',
+      cell: ({ row }) => {
+        const val = row.original.leaderAvgScore;
+        if (val == null) return <span className="text-xs text-muted-foreground">—</span>;
+        const variant = val >= 90 ? 'success' : val >= 75 ? 'default' : 'destructive';
+        return <Badge variant={variant}>{Number(val).toFixed(1).replace('.', ',')}%</Badge>;
+      },
+    },
+    {
+      accessorKey: 'cupsSold',
+      header: 'Cốc / KPI (5/ngày)',
+      cell: ({ row }) => renderKpiBadge(row.original.cupsSold, row.original.cupsTarget, row.original.cupsKpiPct),
+    },
+    {
       accessorKey: 'seedingCount',
-      header: 'Seeding',
+      header: 'Seeding / KPI (5/ngày)',
+      cell: ({ row }) => renderKpiBadge(row.original.seedingCount, row.original.seedingTarget, row.original.seedingKpiPct),
     },
     {
       accessorKey: 'score',
@@ -314,10 +344,11 @@ export function PerformancePanel({
           icon={<ClockAlert />}
         />
         <KpiCard
-          title="Tổng lượt Seeding"
-          value={summary.totalSeeding}
+          title="Tổng Cốc / Seeding"
+          value={`${summary.totalCups} / ${summary.totalSeeding}`}
+          badge={summary.totalLeaderEvals > 0 ? `${summary.totalLeaderEvals} ca Leader` : undefined}
           tone="primary"
-          subtitle={summary.seedingStaff > 0 ? `${summary.seedingStaff} nhân viên có bài đăng` : 'Chưa có lượt seeding'}
+          subtitle={`Mục tiêu KPI: >=5 cốc/ngày & >=5 seeding/ngày (${summary.seedingStaff} NV đăng seeding)`}
           icon={<Sparkles />}
         />
       </div>
@@ -389,7 +420,7 @@ export function PerformancePanel({
                 Bảng Đánh Giá Hiệu Suất Nhân Sự
               </CardTitle>
               <CardDescription>
-                Tính theo mốc 30 phút đầu ca (50%), chất lượng đầu việc (40%) và đăng ký đúng hạn (10%)
+                Checklist (đúng hạn 20% + đầu việc 15%) · Đánh giá Leader (30%) · KPI ≥5 cốc/ngày (15%) · KPI ≥5 seeding/ngày (15%) · ĐK ca (5%)
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">

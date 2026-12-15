@@ -696,8 +696,9 @@ function upsertPerformanceRows(sheet, perfHeaders, month, perfRows) {
   let hadOldLayout = false;
   if (lastRow >= 1) {
     const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0] || [];
-    if (String(headerRow[1] || '') !== String(perfHeaders[1] || '')) {
-      hadOldLayout = true;
+    const headerMismatch = perfHeaders.some((h, idx) => String(headerRow[idx] || '') !== String(h || ''));
+    if (headerMismatch) {
+      hadOldLayout = String(headerRow[1] || '') !== String(perfHeaders[1] || '');
       const hdrRange = sheet.getRange(1, 1, 1, width);
       hdrRange.setValues([perfHeaders]);
       if (typeof hdrRange.setFontWeight === 'function') hdrRange.setFontWeight('bold');
@@ -1343,6 +1344,23 @@ function computePerformanceSheetRowsSync(targetMonth, now) {
     orderBy: [{ field: { fieldPath: 'submittedAt' }, direction: 'DESCENDING' }],
     limit: 400,
   });
+  let leaderEvalDocs = [];
+  try {
+    leaderEvalDocs = fsRunQuerySync({
+      from: [{ collectionId: 'meda_leader_evaluations' }],
+      where: {
+        compositeFilter: {
+          op: 'AND',
+          filters: [
+            { fieldFilter: { field: { fieldPath: 'date' }, op: 'GREATER_THAN_OR_EQUAL', value: fsEncodeValue(range.firstDay) } },
+            { fieldFilter: { field: { fieldPath: 'date' }, op: 'LESS_THAN', value: fsEncodeValue(range.nextMonth) } },
+          ],
+        },
+      },
+      limit: 400,
+    });
+  } catch { /* optional */ }
+
   let connDoc = null;
   try { connDoc = fsGetDocSync('meda_operations/checklist'); } catch { /* optional */ }
   const rawStart = connDoc?.matchingSince ?? connDoc?.activatedAt;
@@ -1354,6 +1372,7 @@ function computePerformanceSheetRowsSync(targetMonth, now) {
     checklists: checklistDocs.map(d => d.data),
     registrations: regDocs.map(d => d.data),
     submissions: subDocs.map(d => ({ ...d.data, id: d.id })),
+    leaderEvaluations: leaderEvalDocs.map(d => ({ ...d.data, id: d.id })),
   };
   const daily = dailyPerformanceRows(staff, perfData, range, checklistStart, now);
   const summary = performanceSummaryRows(staff, perfData, range, checklistStart, now);

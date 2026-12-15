@@ -61,7 +61,7 @@ import {
 } from './cycle';
 import { ChecklistTemplate } from './checklist-templates';
 import { cleanRegistration, RegistrationRecord, ScheduleAssignment } from './scheduling';
-import { ChecklistSubmission, StaffMember } from './workforce-report';
+import { ChecklistSubmission, LeaderEvaluationInput, StaffMember } from './workforce-report';
 import type { LeaderEvaluationEntry } from './leader-evaluation';
 import { ZaloOperationsConfig, ZaloPublicConfig, ZaloQueueEntry } from './zalo-flow';
 
@@ -497,7 +497,7 @@ export function createFirebaseClient(mode: AppMode) {
       };
     },
     async performance({ firstWeek, firstDay, nextMonth }: { firstWeek: string; firstDay: string; nextMonth: string }) {
-      const [checklists, registrations, submissionsSnap] = await Promise.all([
+      const [checklists, registrations, submissionsSnap, leaderSnap] = await Promise.all([
         getDocs(byWeeks('meda_checklist_weeks', firstWeek, nextMonth)),
         getDocs(byWeeks('meda_registration_weeks', firstDay, nextMonth)),
         getDocs(query(
@@ -507,11 +507,18 @@ export function createFirebaseClient(mode: AppMode) {
           orderBy('submittedAt', 'desc'),
           limit(400),
         )).catch(() => ({ docs: [] as DocumentSnapshot[] })),
+        getDocs(query(
+          collection(db, 'meda_leader_evaluations'),
+          where('date', '>=', firstDay),
+          where('date', '<', nextMonth),
+          limit(400),
+        )).catch(() => ({ docs: [] as DocumentSnapshot[] })),
       ]);
       return {
         checklists: checklists.docs.map(s => s.data() as { items?: Record<string, Record<string, unknown>> }),
         registrations: registrations.docs.map(s => s.data() as { employees?: Array<{ code: string; name: string; registered: boolean }> }),
         submissions: submissionsSnap.docs.map(s => ({ ...(s.data() as ChecklistSubmission), id: s.id })),
+        leaderEvaluations: leaderSnap.docs.map(s => ({ ...(s.data() as LeaderEvaluationInput), id: s.id })),
       };
     },
     watchArchives: (next: (list: Array<Record<string, unknown> & { id: string }>) => void, error?: (err: Error) => void) =>

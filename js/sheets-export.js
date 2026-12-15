@@ -62,7 +62,9 @@ export const PERFORMANCE_HEADERS = [
   'Mục đạt',
   'Mục chưa đạt',
   '% Hoàn thành mục',
-  'Tổng bài Seeding',
+  'Điểm Leader (%)',
+  'Cốc bán / KPI (5/ngày)',
+  'Seeding / KPI (5/ngày)',
   'Điểm hiệu suất (/100)',
   'Xếp loại',
 ];
@@ -166,6 +168,15 @@ export function performanceToSheetRow(month, row) {
   const pct = assessed ? Math.round((row.completed / assessed) * 100) + '%' : '—';
   const totalShifts = (row.onTime || 0) + (row.late || 0) + (row.missing || 0);
   const periodLabel = row.date ? row.date : ('TỔNG THÁNG ' + (month || ''));
+  const leaderCell = row.leaderAvgScore !== null && row.leaderAvgScore !== undefined && Number.isFinite(Number(row.leaderAvgScore))
+    ? Number(row.leaderAvgScore).toFixed(1).replace('.', ',') + '%'
+    : '—';
+  const cupsCell = row.cupsTarget > 0
+    ? `${row.cupsSold || 0}/${row.cupsTarget} (${row.cupsKpiPct}%)`
+    : (row.cupsSold > 0 ? String(row.cupsSold) : '—');
+  const seedingCell = row.seedingTarget > 0
+    ? `${row.seedingCount || 0}/${row.seedingTarget} (${row.seedingKpiPct}%)`
+    : (row.seedingCount > 0 ? String(row.seedingCount) : '—');
   return [
     month || '',
     periodLabel,
@@ -180,7 +191,9 @@ export function performanceToSheetRow(month, row) {
     row.completed || 0,
     row.incomplete || 0,
     pct,
-    row.seedingCount || 0,
+    leaderCell,
+    cupsCell,
+    seedingCell,
     row.score ?? '—',
     row.grade || '—',
   ];
