@@ -214,11 +214,59 @@ export function downloadCsv(filename, headers, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function syncToGoogleSheetWebhook(webhookUrl, secret, { sheetId, month, submissions = [], performanceRows = [] }) {
+function validateWebhookUrl(webhookUrl) {
   const parsed = new URL(webhookUrl);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname))) {
     throw new Error('Webhook URL phải là HTTPS.');
   }
+  return parsed;
+}
+
+async function parseSheetJsonResponse(response) {
+  if (typeof response.text === 'function') {
+    const raw = await response.text();
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof response.json === 'function') {
+    try {
+      const parsed = await response.json();
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function toSheetResponse(json, fallbackPerfCount = 0) {
+  return {
+    ok: true,
+    added: Number(json.data?.added ?? json.added ?? 0),
+    dauCaAdded: Number(json.data?.dauCaAdded ?? 0),
+    cuoiCaAdded: Number(json.data?.cuoiCaAdded ?? 0),
+    perfCount: Number(json.data?.perfCount ?? fallbackPerfCount),
+    sheetTitle: String(json.data?.sheetTitle || ''),
+    tabNames: Array.isArray(json.data?.tabNames) ? json.data.tabNames : [],
+    skipped: Boolean(json.data?.skipped),
+    reason: String(json.data?.reason || ''),
+  };
+}
+
+export async function syncToGoogleSheetWebhook(webhookUrl, secret, {
+  sheetId,
+  month,
+  submissions = [],
+  performanceRows = [],
+  pullFromFirestore = true,
+  forceFullBackfill = false,
+  autoSync,
+}) {
+  const parsed = validateWebhookUrl(webhookUrl);
   const dauCaRows = submissions.filter(s => s.reportType === 'dau_ca').map(submissionToDauCaRow);
   const cuoiCaRows = submissions.filter(s => s.reportType !== 'dau_ca').map(submissionToCuoiCaRow);
   const perfRows = performanceRows.map(row => performanceToSheetRow(month, row));
@@ -231,6 +279,9 @@ export async function syncToGoogleSheetWebhook(webhookUrl, secret, { sheetId, mo
       secret: secret || undefined,
       sheetId,
       month,
+      pullFromFirestore: pullFromFirestore !== false,
+      forceFullBackfill: Boolean(forceFullBackfill),
+      ...(typeof autoSync === 'boolean' ? { autoSync } : {}),
       dauCaHeaders: DAU_CA_HEADERS,
       dauCaRows,
       cuoiCaHeaders: CUOI_CA_HEADERS,
@@ -239,9 +290,77 @@ export async function syncToGoogleSheetWebhook(webhookUrl, secret, { sheetId, mo
       performanceRows: perfRows,
     }),
   });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  let data = null;
-  try { data = await response.json(); } catch { /* ignore */ }
-  if (data && data.ok === false) throw new Error(data.error || 'Google Sheet trả về lỗi');
-  return data || { ok: true, dauCaCount: dauCaRows.length, cuoiCaCount: cuoiCaRows.length, perfCount: perfRows.length };
+  const json = await parseSheetJsonResponse(response);
+  if (!json) {
+    throw new Error('Apps Script không trả về JSON hợp lệ (có thể URL /exec sai, cần deploy lại bản mới hoặc chưa cấp quyền Anyone).');
+  }
+  if (!response.ok || json.ok === false) {
+    const err = new Error(json.error || ('Sync Sheet HTTP ' + (json.status || response.status)));
+    err.status = Number(json.status || response.status);
+    throw err;
+  }
+  return toSheetResponse(json, perfRows.length);
+}
+
+export async function triggerAutoSheetSync(relayUrl, {
+  secret,
+  month,
+  forceFullBackfill = false,
+  forceManual = false,
+  throwOnError = false,
+} = {}) {
+  const empty = {
+    ok: false,
+    added: 0,
+    dauCaAdded: 0,
+    cuoiCaAdded: 0,
+    perfCount: 0,
+    sheetTitle: '',
+    tabNames: [],
+    skipped: true,
+    error: '',
+  };
+  if (!relayUrl || !String(relayUrl).trim()) return empty;
+
+  let parsed;
+  try {
+    parsed = validateWebhookUrl(String(relayUrl).trim());
+  } catch (err) {
+    const msg = err?.message || 'URL Apps Script không hợp lệ.';
+    if (throwOnError) throw new Error(msg);
+    return { ...empty, error: msg };
+  }
+
+  try {
+    const response = await fetch(parsed.href, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'syncSheetAuto',
+        secret: secret || undefined,
+        ...(month ? { month } : {}),
+        forceFullBackfill: Boolean(forceFullBackfill),
+        forceManual: Boolean(forceManual),
+      }),
+    });
+    const json = await parseSheetJsonResponse(response);
+    if (!json) {
+      const msg = 'Apps Script không trả về JSON hợp lệ (có thể URL /exec sai hoặc cần deploy lại bản mới).';
+      if (throwOnError) throw new Error(msg);
+      return { ...empty, skipped: false, error: msg };
+    }
+    if (!response.ok || json.ok === false) {
+      const msg = json.error || ('Sync Sheet HTTP ' + (json.status || response.status));
+      if (throwOnError) {
+        const err = new Error(msg);
+        err.status = Number(json.status || response.status);
+        throw err;
+      }
+      return { ...empty, skipped: false, error: msg };
+    }
+    return toSheetResponse(json, 0);
+  } catch (err) {
+    if (throwOnError) throw err;
+    return { ...empty, skipped: false, error: err?.message || 'Không gọi được Apps Script.' };
+  }
 }

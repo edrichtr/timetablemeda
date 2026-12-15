@@ -4,7 +4,7 @@ import * as React from 'react';
 import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query';
 import { ColumnDef } from '@tanstack/react-table';
 import type { DocumentSnapshot } from 'firebase/firestore';
-import { ExternalLink, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ExternalLink, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,6 +13,7 @@ import { Input, Label } from '@/components/ui/input';
 import { DataTable } from '@/components/ui/data-table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SHIFTS } from '@/lib/constants';
 import { isLowStockWarning, todayVietnam } from '@/lib/checklist-templates';
@@ -25,15 +26,17 @@ import {
   submissionToCuoiCaRow,
   submissionToDauCaRow,
   syncToGoogleSheetWebhook,
+  triggerAutoSheetSync,
 } from '@/lib/sheets-export';
 import { fmtDateTime, shortSubmissionCode } from '@/lib/utils';
-import type { FirebaseApi } from '@/lib/firebase-service';
-import { ChecklistSubmission, monthRange } from '@/lib/workforce-report';
+import type { FirebaseApi, SheetsConfig } from '@/lib/firebase-service';
+import { ChecklistSubmission, PerformanceSummaryRow, monthRange } from '@/lib/workforce-report';
 import { ChecklistTemplateEditor } from './checklist-template-editor';
 
 interface ChecklistsPanelProps {
   api: FirebaseApi;
   submissions: ChecklistSubmission[];
+  performanceRows?: PerformanceSummaryRow[];
   relayUrl: string;
   webhookSecret?: string;
 }
@@ -51,12 +54,13 @@ function isDrivePhotoUrl(url: string | undefined): url is string {
   return Boolean(url && url.startsWith('https://drive.google.com/'));
 }
 
-function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }: ChecklistsPanelProps) {
+function ChecklistsSubmissionsView({ api, submissions, performanceRows, relayUrl, webhookSecret }: ChecklistsPanelProps) {
   const [filterType, setFilterType] = React.useState<'all' | 'dau_ca' | 'cuoi_ca' | 'late' | 'low_stock'>('all');
   const [month, setMonth] = React.useState('');
   const [selectedSub, setSelectedSub] = React.useState<ChecklistSubmission | null>(null);
   const [sheetInput, setSheetInput] = React.useState('');
-  const [sheetMeta, setSheetMeta] = React.useState<{ sheetId?: string; lastSyncedAt?: number; lastSyncedCount?: number } | null>(null);
+  const [sheetMeta, setSheetMeta] = React.useState<SheetsConfig | null>(null);
+  const [autoSync, setAutoSync] = React.useState(true);
   const [syncing, setSyncing] = React.useState(false);
 
   const currentMonth = React.useMemo(() => todayVietnam().slice(0, 7), []);
@@ -66,6 +70,7 @@ function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }
     return api.watchSheetsConfig(cfg => {
       setSheetMeta(cfg);
       if (cfg?.sheetId) setSheetInput(cfg.sheetId);
+      setAutoSync(cfg?.autoSync !== false);
     });
   }, [api]);
 
@@ -197,28 +202,139 @@ function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }
     },
   ], []);
 
+  const runAutoSyncWithFallback = async (targetMonth: string, forceFullBackfill: boolean) => {
+    try {
+      return await triggerAutoSheetSync(relayUrl, {
+        secret: webhookSecret,
+        month: targetMonth,
+        forceManual: true,
+        forceFullBackfill,
+        throwOnError: true,
+      });
+    } catch (err) {
+      if ((err as { status?: number })?.status === 403) {
+        return await triggerAutoSheetSync(relayUrl, {
+          month: targetMonth,
+          throwOnError: true,
+        });
+      }
+      throw err;
+    }
+  };
+
+  const handleToggleAutoSync = async (checked: boolean) => {
+    setAutoSync(checked);
+    const id = parseSheetId(sheetInput) || sheetMeta?.sheetId || '';
+    if (!id) return;
+    setSyncing(true);
+    try {
+      await api.saveSheetsConfig({
+        ...sheetMeta,
+        sheetId: id,
+        autoSync: checked,
+        ...(checked ? { lastSyncError: '' } : {}),
+      });
+      if (checked && relayUrl) {
+        const res = await runAutoSyncWithFallback(month || currentMonth, false);
+        await api.saveSheetsConfig({
+          ...sheetMeta,
+          sheetId: id,
+          autoSync: true,
+          sheetTitle: res.sheetTitle || sheetMeta?.sheetTitle || '',
+          lastSyncedAt: Date.now(),
+          lastSyncedCount: res.added,
+          lastSyncError: '',
+        });
+        toast.success(
+          res.added > 0
+            ? `Đã bật tự động đồng bộ & đẩy thêm ${res.added} dòng mới ✓`
+            : 'Đã bật tự động đồng bộ Google Sheet ✓',
+        );
+      } else {
+        toast.success(checked ? 'Đã bật tự động đồng bộ Google Sheet ✓' : 'Đã tạm tắt tự động đồng bộ Google Sheet');
+      }
+    } catch (err) {
+      const msg = (err as Error)?.message || 'lỗi';
+      void api.saveSheetsConfig({ ...sheetMeta, sheetId: id, autoSync: checked, lastSyncError: msg }).catch(() => {});
+      toast.error('Lỗi đồng bộ Sheet: ' + msg);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const handleSaveSheet = async (syncNow: boolean) => {
     const id = parseSheetId(sheetInput);
     if (!id) return toast.error('Hãy dán link hoặc ID Google Sheet hợp lệ.');
+    const targetMonth = month || currentMonth;
+    const changedSheet = Boolean(sheetMeta?.sheetId && sheetMeta.sheetId !== id);
     setSyncing(true);
     try {
-      await api.saveSheetsConfig({ ...sheetMeta, sheetId: id });
+      await api.saveSheetsConfig({ ...sheetMeta, sheetId: id, autoSync, lastSyncError: '' });
       if (!syncNow) {
-        toast.success('Đã lưu Google Sheet ID ✓');
+        if (relayUrl && autoSync) {
+          const res = await runAutoSyncWithFallback(targetMonth, changedSheet);
+          await api.saveSheetsConfig({
+            ...sheetMeta,
+            sheetId: id,
+            autoSync,
+            sheetTitle: res.sheetTitle || sheetMeta?.sheetTitle || '',
+            lastSyncedAt: Date.now(),
+            lastSyncedCount: res.added,
+            lastSyncError: '',
+          });
+          toast.success(
+            res.added > 0
+              ? `Đã lưu Google Sheet ID & tự động đồng bộ ${res.added} dòng ✓`
+              : 'Đã lưu Google Sheet ID & sẵn sàng 3 tab tự động ✓',
+          );
+        } else {
+          toast.success('Đã lưu Google Sheet ID ✓');
+        }
         return;
       }
       if (!relayUrl) {
-        toast.error('Cần cấu hình URL Apps Script Web App (/exec) trong Luồng Zalo để đẩy tự động.');
+        toast.error('Cần cấu hình URL Apps Script Web App (/exec) trong Luồng Zalo 24/7 để đẩy tự động.');
         return;
       }
-      const res = await syncToGoogleSheetWebhook(relayUrl, webhookSecret, {
+      let res;
+      try {
+        res = await syncToGoogleSheetWebhook(relayUrl, webhookSecret, {
+          sheetId: id,
+          month: targetMonth,
+          submissions: mergedSubmissions,
+          performanceRows: performanceRows || [],
+          pullFromFirestore: true,
+          forceFullBackfill: true,
+          autoSync,
+        });
+      } catch (err) {
+        if ((err as { status?: number })?.status === 403) {
+          res = await triggerAutoSheetSync(relayUrl, {
+            month: targetMonth,
+            throwOnError: true,
+          });
+        } else {
+          throw err;
+        }
+      }
+      await api.saveSheetsConfig({
+        ...sheetMeta,
         sheetId: id,
-        month: month || currentMonth,
-        submissions: mergedSubmissions,
+        autoSync,
+        sheetTitle: res.sheetTitle || sheetMeta?.sheetTitle || '',
+        lastSyncedAt: Date.now(),
+        lastSyncedCount: res.added,
+        lastSyncError: '',
       });
-      toast.success(`Đã đồng bộ ${res.added} dòng mới sang Google Sheet ✓`);
+      const baseMsg = res.added > 0
+        ? `Đã đồng bộ ${res.added} dòng checklist mới`
+        : 'Dữ liệu checklist đã khớp mới nhất (0 dòng mới)';
+      const perfPart = res.perfCount > 0 ? ` · ${res.perfCount} dòng hiệu suất` : '';
+      toast.success(`${baseMsg}${perfPart} sang 3 tab Google Sheet ✓`);
     } catch (err) {
-      toast.error('Lỗi đồng bộ Sheet: ' + ((err as Error)?.message || 'lỗi'));
+      const msg = (err as Error)?.message || 'lỗi';
+      void api.saveSheetsConfig({ ...sheetMeta, sheetId: id, autoSync, lastSyncError: msg }).catch(() => {});
+      toast.error('Lỗi đồng bộ Sheet: ' + msg);
     } finally {
       setSyncing(false);
     }
@@ -229,15 +345,22 @@ function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <FileSpreadsheet className="h-4 w-4 text-primary" />
-                Google Sheet &amp; Xuất CSV Checklist
-              </CardTitle>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <FileSpreadsheet className="h-4 w-4 text-primary" />
+                  Google Sheet &amp; Xuất CSV Checklist
+                </CardTitle>
+                {sheetMeta?.sheetId && (
+                  <Badge variant={autoSync ? 'success' : 'secondary'}>
+                    {autoSync ? 'Tự động đồng bộ: BẬT' : 'Tự động đồng bộ: TẮT'}
+                  </Badge>
+                )}
+              </div>
               <CardDescription>
                 {sheetMeta?.lastSyncedAt
-                  ? `Đồng bộ gần nhất: ${fmtDateTime(sheetMeta.lastSyncedAt)} (${sheetMeta.lastSyncedCount || 0} dòng)`
-                  : 'Gắn link Google Sheet để tự động đẩy dữ liệu Đầu ca & Cuối ca'}
+                  ? `${sheetMeta.sheetTitle ? sheetMeta.sheetTitle + ' · ' : ''}Đồng bộ gần nhất: ${fmtDateTime(sheetMeta.lastSyncedAt)} (${sheetMeta.lastSyncedCount || 0} dòng mới)`
+                  : 'Gắn link Google Sheet để tự động đẩy dữ liệu Đầu ca, Cuối ca & Đánh giá hiệu suất'}
               </CardDescription>
             </div>
             {sheetMeta?.sheetId && (
@@ -251,6 +374,13 @@ function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
+          {sheetMeta?.lastSyncError && (
+            <div className="flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{sheetMeta.lastSyncError}</span>
+            </div>
+          )}
+
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
             <div className="flex-1 space-y-1">
               <Label htmlFor="v3-sheet-id">Link hoặc ID Google Sheet</Label>
@@ -266,11 +396,25 @@ function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }
                 Lưu ID
               </Button>
               <Button type="button" size="sm" disabled={syncing} onClick={() => handleSaveSheet(true)}>
-                <RefreshCw className="h-3.5 w-3.5" />
-                Đẩy Sheet ngay
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? 'Đang đẩy…' : 'Đẩy Sheet ngay'}
               </Button>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3 py-2">
+            <label className="flex items-center gap-2.5 text-xs font-medium cursor-pointer select-none">
+              <Switch checked={autoSync} disabled={syncing} onCheckedChange={handleToggleAutoSync} />
+              <span>Tự động đồng bộ Google Sheet (ngay khi nhân viên nộp + định kỳ 5 phút)</span>
+            </label>
+            <span className="text-[11px] text-muted-foreground">
+              3 tab: Checklist_DauCa · Checklist_CuoiCa_KiemKe · DanhGia_HieuSuat
+            </span>
+          </div>
+
+          <p className="text-[11px] text-muted-foreground">
+            Nếu Google Sheet thuộc tài khoản Gmail khác, hãy bấm Chia sẻ (Share) quyền Người chỉnh sửa (Editor) cho tài khoản đã deploy Apps Script.
+          </p>
 
           <div className="flex flex-wrap gap-2 pt-1">
             <Button

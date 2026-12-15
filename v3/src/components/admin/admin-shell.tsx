@@ -570,6 +570,7 @@ export function AdminShell() {
             <ChecklistsPanel
               api={api}
               submissions={recentChecklists}
+              performanceRows={perfRows}
               relayUrl={safeWebhookUrl(zaloOps.webhookUrl) || safeWebhookUrl(zaloPublic.relayUrl) || ''}
               webhookSecret={zaloOps.webhookSecret}
             />

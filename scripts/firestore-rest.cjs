@@ -37,7 +37,7 @@ function decode(value) {
   throw new Error('Kiểu dữ liệu Firestore không được dùng trong lịch làm việc.');
 }
 
-const operators = { '==': 'EQUAL', '>=': 'GREATER_THAN_OR_EQUAL', '<=': 'LESS_THAN_OR_EQUAL', '<': 'LESS_THAN' };
+const operators = { '==': 'EQUAL', '>': 'GREATER_THAN', '>=': 'GREATER_THAN_OR_EQUAL', '<=': 'LESS_THAN_OR_EQUAL', '<': 'LESS_THAN' };
 
 function createFirestore({ projectId, request, newId, wait = () => {} }) {
   const documents = 'projects/' + projectId + '/databases/(default)/documents';

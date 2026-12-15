@@ -71,6 +71,16 @@ export interface PublicStaffMember {
   name: string;
 }
 
+export interface SheetsConfig {
+  sheetId?: string;
+  autoSync?: boolean;
+  sheetTitle?: string;
+  lastSyncedAt?: number;
+  lastSyncedCount?: number;
+  lastSyncError?: string;
+  updatedAt?: number;
+}
+
 const appCache = new Map<AppMode, { app: FirebaseApp; auth: ReturnType<typeof getAuth>; db: Firestore }>();
 
 export function isLocalEmulatorMode(): boolean {
@@ -511,9 +521,9 @@ export function createFirebaseClient(mode: AppMode) {
       }
       return (archive.registrations || []).map(r => cleanRegistration(r)).filter(r => !r.week || r.week === w);
     },
-    watchSheetsConfig: (next: (data: { sheetId?: string; lastSyncedAt?: number; lastSyncedCount?: number } | null) => void, error?: (err: Error) => void) =>
-      listen<DocumentSnapshot>(doc(db, 'meda_operations', 'sheets'), s => next((s.data() as { sheetId?: string; lastSyncedAt?: number; lastSyncedCount?: number }) || null), error),
-    saveSheetsConfig: (config: { sheetId: string; lastSyncedAt?: number; lastSyncedCount?: number }) =>
+    watchSheetsConfig: (next: (data: SheetsConfig | null) => void, error?: (err: Error) => void) =>
+      listen<DocumentSnapshot>(doc(db, 'meda_operations', 'sheets'), s => next((s.data() as SheetsConfig) || null), error),
+    saveSheetsConfig: (config: SheetsConfig) =>
       setDoc(doc(db, 'meda_operations', 'sheets'), { ...config, updatedAt: Date.now() }),
     watchZaloPublic: (next: (data: Partial<ZaloPublicConfig> | null) => void, error?: (err: Error) => void) =>
       listen<DocumentSnapshot>(stateDoc('zaloPublic'), s => next((s.data() as Partial<ZaloPublicConfig>) || null), error, { allowCache: true }),

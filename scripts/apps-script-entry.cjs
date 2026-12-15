@@ -4,7 +4,8 @@ const { activateChecklist, recordSubmission } = require('../functions/checklist'
 const { checklistResponderUrl } = require('../js/checklist-form-url.js');
 const { syncCurrentPublications, reviewRegistrationDeadline, reviewMissingChecklists } = require('../functions/workforce');
 const { messageRef, buildZaloEventMessage, splitMessage, deliverMessage, deliverPending } = require('../functions/zalo');
-const { DAU_CA_HEADERS, CUOI_CA_HEADERS, PERFORMANCE_HEADERS, submissionToDauCaRow, submissionToCuoiCaRow, parseSheetId } = require('../js/sheets-export.js');
+const { DAU_CA_HEADERS, CUOI_CA_HEADERS, PERFORMANCE_HEADERS, submissionToDauCaRow, submissionToCuoiCaRow, performanceToSheetRow, parseSheetId } = require('../js/sheets-export.js');
+const { monthRange, performanceSummaryRows } = require('../js/workforce-report.js');
 
 const PROJECT = 'lichlammeda';
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
@@ -19,6 +20,17 @@ const WORKER_KEYS = {
   runCount: 'MEDA_WORKER_RUN_COUNT',
   lastDelivered: 'MEDA_WORKER_LAST_DELIVERED',
 };
+const SHEET_KEYS = {
+  sheetId: 'MEDA_SHEET_ID',
+  autoSync: 'MEDA_SHEET_AUTO_SYNC',
+  cursor: 'MEDA_SHEET_CURSOR',
+  cursorSheetId: 'MEDA_SHEET_CURSOR_ID',
+  lastSyncAt: 'MEDA_SHEET_LAST_SYNC_AT',
+  lastSyncCount: 'MEDA_SHEET_LAST_SYNC_COUNT',
+  lastError: 'MEDA_SHEET_LAST_ERROR',
+  title: 'MEDA_SHEET_TITLE',
+};
+const SHEET_TAB_NAMES = ['Checklist_DauCa', 'Checklist_CuoiCa_KiemKe', 'DanhGia_HieuSuat'];
 const FIELDS = {
   employee: ['EMPLOYEE_ITEM_ID', ['Mã nhân viên', 'Tên nhân viên', 'Họ tên nhân viên', 'Họ và tên nhân viên',
     'Họ và tên', 'Họ tên', 'Nhân viên thực hiện', 'Người thực hiện', 'Người kiểm kê']],
@@ -571,6 +583,12 @@ async function enableZaloWorker() {
   console.log('Đã bật worker nền 5 phút (24/7) cho Zalo & mở/đóng đơn tự động.');
 }
 
+function fitSheetRow(row, width) {
+  const out = Array.isArray(row) ? row.slice(0, width) : [];
+  while (out.length < width) out.push('');
+  return out.map(v => (v === undefined || v === null ? '' : v));
+}
+
 function ensureSheet(spreadsheet, name, headers) {
   let sheet = spreadsheet.getSheetByName(name);
   if (!sheet) {
@@ -586,18 +604,84 @@ function ensureSheet(spreadsheet, name, headers) {
   return sheet;
 }
 
+function ensureAllMedaSheets(spreadsheet, {
+  dauCaHeaders = DAU_CA_HEADERS,
+  cuoiCaHeaders = CUOI_CA_HEADERS,
+  performanceHeaders = PERFORMANCE_HEADERS,
+} = {}) {
+  return {
+    dauCaSheet: ensureSheet(spreadsheet, 'Checklist_DauCa', dauCaHeaders),
+    cuoiCaSheet: ensureSheet(spreadsheet, 'Checklist_CuoiCa_KiemKe', cuoiCaHeaders),
+    perfSheet: ensureSheet(spreadsheet, 'DanhGia_HieuSuat', performanceHeaders),
+  };
+}
+
 function appendUniqueRows(sheet, headers, rows) {
-  if (!rows.length) return 0;
+  if (!Array.isArray(rows) || !rows.length) return 0;
   const lastRow = sheet.getLastRow();
   const existing = new Set();
   if (lastRow > 1) {
     const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-    for (const [id] of ids) if (id) existing.add(String(id));
+    for (const [id] of ids) if (id != null && String(id) !== '') existing.add(String(id));
   }
-  const toInsert = rows.filter(r => r[0] && !existing.has(String(r[0])));
+  const seenBatch = new Set();
+  const toInsert = [];
+  for (const row of rows) {
+    const fitted = fitSheetRow(row, headers.length);
+    const key = String(fitted[0] || '');
+    if (!key || existing.has(key) || seenBatch.has(key)) continue;
+    seenBatch.add(key);
+    toInsert.push(fitted);
+  }
   if (!toInsert.length) return 0;
   sheet.getRange(lastRow + 1, 1, toInsert.length, headers.length).setValues(toInsert);
   return toInsert.length;
+}
+
+function upsertPerformanceRows(sheet, perfHeaders, month, perfRows) {
+  if (!Array.isArray(perfRows) || !perfRows.length) return 0;
+  const width = perfHeaders.length;
+  const lastRow = sheet.getLastRow();
+  const existing = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, width).getValues() : [];
+  const monthKey = String(month || '');
+  const otherMonths = monthKey ? existing.filter(r => String(r[0]) !== monthKey).map(r => fitSheetRow(r, width)) : [];
+  const fittedIncoming = perfRows.map(r => fitSheetRow(r, width));
+  const merged = [...otherMonths, ...fittedIncoming];
+  if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, width).clearContent();
+  if (merged.length) sheet.getRange(2, 1, merged.length, width).setValues(merged);
+  return fittedIncoming.length;
+}
+
+function getAppsScriptAccountEmail() {
+  try {
+    return typeof Session !== 'undefined' && Session?.getEffectiveUser ? (Session.getEffectiveUser().getEmail() || '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function openSpreadsheetOrError(sheetId) {
+  try {
+    return SpreadsheetApp.openById(sheetId);
+  } catch (err) {
+    const email = getAppsScriptAccountEmail();
+    const rawMsg = String(err?.message || err || '');
+    const hint = email
+      ? ' Hãy mở Google Sheet -> Chia sẻ (Share) quyền Người chỉnh sửa (Editor) cho "' + email + '".'
+      : ' Hãy kiểm tra lại ID Google Sheet và chia sẻ quyền Người chỉnh sửa (Editor) cho tài khoản Google đã deploy Apps Script.';
+    throw new Error('Không mở được Google Sheet (' + sheetId + ').' + hint + (rawMsg ? ' [' + rawMsg + ']' : ''));
+  }
+}
+
+function getSheetStatus(props) {
+  return {
+    configured: Boolean(parseSheetId(props.getProperty(SHEET_KEYS.sheetId) || '')),
+    autoSync: props.getProperty(SHEET_KEYS.autoSync) !== 'false',
+    sheetTitle: props.getProperty(SHEET_KEYS.title) || '',
+    lastSyncedAt: Number(props.getProperty(SHEET_KEYS.lastSyncAt)) || null,
+    lastSyncedCount: Number(props.getProperty(SHEET_KEYS.lastSyncCount)) || 0,
+    lastError: props.getProperty(SHEET_KEYS.lastError) || '',
+  };
 }
 
 function uploadDataUrlPhotosToDrive(sub) {
@@ -624,55 +708,15 @@ function uploadDataUrlPhotosToDrive(sub) {
 }
 
 async function syncChecklistsToSheet(db, props, now = Date.now()) {
-  let sheetsOps = null;
-  try { sheetsOps = (await db.doc('meda_operations/sheets').get()).data(); } catch { /* optional */ }
-  const sheetId = parseSheetId(props.getProperty('MEDA_SHEET_ID') || sheetsOps?.sheetId || '');
-  if (!sheetId) return { skipped: true };
-
-  const cursor = Number(props.getProperty('MEDA_SHEET_CURSOR')) || 0;
-  const snap = await db.collection('meda_checklist_submissions')
-    .where('submittedAt', '>', cursor)
-    .orderBy('submittedAt', 'asc')
-    .limit(100)
-    .get();
-  if (snap.empty) return { synced: 0 };
-
-  const spreadsheet = SpreadsheetApp.openById(sheetId);
-  const dauCaSheet = ensureSheet(spreadsheet, 'Checklist_DauCa', DAU_CA_HEADERS);
-  const cuoiCaSheet = ensureSheet(spreadsheet, 'Checklist_CuoiCa_KiemKe', CUOI_CA_HEADERS);
-
-  const dauCaRows = [];
-  const cuoiCaRows = [];
-  let maxTs = cursor;
-
-  for (const docSnap of snap.docs) {
-    const raw = { ...docSnap.data(), id: docSnap.id };
-    maxTs = Math.max(maxTs, Number(raw.submittedAt) || 0);
-    const withDriveLinks = uploadDataUrlPhotosToDrive(raw);
-    if (withDriveLinks.reportType === 'dau_ca') {
-      dauCaRows.push(submissionToDauCaRow(withDriveLinks));
-    } else {
-      cuoiCaRows.push(submissionToCuoiCaRow(withDriveLinks));
-    }
-  }
-
-  const added = appendUniqueRows(dauCaSheet, DAU_CA_HEADERS, dauCaRows) +
-    appendUniqueRows(cuoiCaSheet, CUOI_CA_HEADERS, cuoiCaRows);
-  props.setProperty('MEDA_SHEET_CURSOR', String(maxTs));
-  try {
-    await db.runTransaction(async tx => {
-      const ref = db.doc('meda_operations/sheets');
-      const cur = (await tx.get(ref)).data() || {};
-      tx.set(ref, { ...cur, sheetId, lastSyncedAt: now, lastSyncedCount: added });
-    });
-  } catch { /* metadata optional */ }
-  return { synced: added };
+  const res = runSheetAutoSyncSync(props, { now, forceManual: false, syncPerformance: true });
+  if (!res.ok && res.error) throw new Error(res.error);
+  if (res.data?.skipped) return { skipped: true, reason: res.data.reason };
+  return { synced: res.data?.added || 0, sheetTitle: res.data?.sheetTitle || '' };
 }
 
 async function syncSheetNow() {
   const props = settings();
-  const db = firestore();
-  return syncChecklistsToSheet(db, props, Date.now());
+  return syncChecklistsToSheet(firestore(), props, Date.now());
 }
 
 async function testZalo() {
@@ -802,6 +846,7 @@ function handleGet() {
       hasChatId: hasAdminChat || hasGroupChat,
       capturedChats: readCapturedWebhookChats(props).length,
       worker: getWorkerStatus(props),
+      sheets: getSheetStatus(props),
     },
     error: null,
   });
@@ -938,28 +983,34 @@ function handleGetUpdatesAction(props, body) {
 }
 
 function handleSyncSheetAction(props, body) {
-  const sheetId = parseSheetId(body.sheetId || props.getProperty('MEDA_SHEET_ID') || '');
-  if (!sheetId) return jsonResponse({ ok: false, status: 400, data: null, error: 'Thiếu MEDA_SHEET_ID hợp lệ.' });
-  const spreadsheet = SpreadsheetApp.openById(sheetId);
-  let added = 0;
-  if (Array.isArray(body.dauCaRows) && body.dauCaRows.length) {
-    const s1 = ensureSheet(spreadsheet, 'Checklist_DauCa', body.dauCaHeaders || DAU_CA_HEADERS);
-    added += appendUniqueRows(s1, body.dauCaHeaders || DAU_CA_HEADERS, body.dauCaRows);
-  }
-  if (Array.isArray(body.cuoiCaRows) && body.cuoiCaRows.length) {
-    const s2 = ensureSheet(spreadsheet, 'Checklist_CuoiCa_KiemKe', body.cuoiCaHeaders || CUOI_CA_HEADERS);
-    added += appendUniqueRows(s2, body.cuoiCaHeaders || CUOI_CA_HEADERS, body.cuoiCaRows);
-  }
-  if (Array.isArray(body.performanceRows) && body.performanceRows.length) {
-    const perfHeaders = body.performanceHeaders || PERFORMANCE_HEADERS;
-    const s3 = ensureSheet(spreadsheet, 'DanhGia_HieuSuat', perfHeaders);
-    const existing = s3.getLastRow() > 1 ? s3.getRange(2, 1, s3.getLastRow() - 1, perfHeaders.length).getValues() : [];
-    const otherMonths = existing.filter(r => String(r[0]) !== String(body.month || ''));
-    const merged = [...otherMonths, ...body.performanceRows];
-    if (s3.getLastRow() > 1) s3.getRange(2, 1, s3.getLastRow() - 1, perfHeaders.length).clearContent();
-    if (merged.length) s3.getRange(2, 1, merged.length, perfHeaders.length).setValues(merged);
-  }
-  return jsonResponse({ ok: true, status: 200, data: { added }, added, error: null });
+  return jsonResponse(runSheetAutoSyncSync(props, {
+    now: Date.now(),
+    sheetIdOverride: body.sheetId || '',
+    forceFullBackfill: Boolean(body.forceFullBackfill),
+    forceManual: true,
+    month: typeof body.month === 'string' ? body.month.trim() : '',
+    syncPerformance: true,
+    clientDauCaRows: body.dauCaRows,
+    clientCuoiCaRows: body.cuoiCaRows,
+    clientPerformanceRows: body.performanceRows,
+    dauCaHeaders: body.dauCaHeaders || DAU_CA_HEADERS,
+    cuoiCaHeaders: body.cuoiCaHeaders || CUOI_CA_HEADERS,
+    performanceHeaders: body.performanceHeaders || PERFORMANCE_HEADERS,
+    autoSyncOverride: typeof body.autoSync === 'boolean' ? body.autoSync : undefined,
+    pullFromFirestore: body.pullFromFirestore !== false,
+  }));
+}
+
+function handleSyncSheetAutoAction(props, body, { allowForce = false } = {}) {
+  const month = typeof body.month === 'string' && /^\d{4}-\d{2}$/.test(body.month.trim()) ? body.month.trim() : '';
+  return jsonResponse(runSheetAutoSyncSync(props, {
+    now: Date.now(),
+    forceFullBackfill: Boolean(allowForce && body.forceFullBackfill),
+    forceManual: Boolean(allowForce && body.forceManual),
+    month,
+    syncPerformance: true,
+    pullFromFirestore: true,
+  }));
 }
 
 function handleSendMessageAction(props, body) {
@@ -1081,19 +1132,36 @@ function fsSyncRequest(pathOrSuffix, { method = 'get', body = null } = {}) {
   return { status, body: parsed };
 }
 
-function fsGetQueueDocSync(docId) {
-  const res = fsSyncRequest('/meda_zalo_queue/' + encodeURIComponent(docId), { method: 'get' });
+const fsEncodeValue = value => encodeFields({ v: value }).v;
+
+function fsGetDocSync(docPath) {
+  const clean = String(docPath || '').replace(/^\/+/, '');
+  const res = fsSyncRequest('/' + clean, { method: 'get' });
   if (res.status === 404) return null;
-  if (res.status < 200 || res.status >= 300 || !res.body?.fields) {
-    throw new Error('Firestore GET hàng đợi lỗi (HTTP ' + res.status + ').');
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error('Firestore GET ' + clean + ' lỗi (HTTP ' + res.status + ').');
   }
-  return { id: docId, data: decodeFields(res.body.fields) };
+  return res.body?.fields ? decodeFields(res.body.fields) : {};
 }
 
-function fsRunQueueQuerySync(structuredQuery) {
+function fsPatchDocSync(docPath, fields) {
+  const clean = String(docPath || '').replace(/^\/+/, '');
+  const keys = Object.keys(fields || {});
+  if (!keys.length) return;
+  const mask = keys.map(k => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&');
+  const res = fsSyncRequest('/' + clean + '?' + mask, {
+    method: 'patch',
+    body: { fields: encodeFields(fields) },
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error('Firestore PATCH ' + clean + ' lỗi (HTTP ' + res.status + ').');
+  }
+}
+
+function fsRunQuerySync(structuredQuery) {
   const res = fsSyncRequest(':runQuery', { method: 'post', body: { structuredQuery } });
   if (res.status < 200 || res.status >= 300) {
-    throw new Error('Firestore runQuery hàng đợi lỗi (HTTP ' + res.status + ').');
+    throw new Error('Firestore runQuery lỗi (HTTP ' + res.status + ').');
   }
   const rows = Array.isArray(res.body) ? res.body : [];
   return rows
@@ -1104,15 +1172,295 @@ function fsRunQueueQuerySync(structuredQuery) {
     }));
 }
 
+function fsGetQueueDocSync(docId) {
+  const data = fsGetDocSync('meda_zalo_queue/' + encodeURIComponent(docId));
+  return data ? { id: docId, data } : null;
+}
+
+function fsRunQueueQuerySync(structuredQuery) {
+  return fsRunQuerySync(structuredQuery);
+}
+
 function fsPatchQueueDocSync(docId, fields) {
-  const keys = Object.keys(fields);
-  const mask = keys.map(k => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&');
-  const res = fsSyncRequest('/meda_zalo_queue/' + encodeURIComponent(docId) + '?' + mask, {
-    method: 'patch',
-    body: { fields: encodeFields(fields) },
+  return fsPatchDocSync('meda_zalo_queue/' + encodeURIComponent(docId), fields);
+}
+
+function computePerformanceSheetRowsSync(targetMonth, now) {
+  const range = monthRange(targetMonth);
+  if (!range) return [];
+  const staffDocs = fsRunQuerySync({ from: [{ collectionId: 'meda_staff' }], limit: 200 });
+  const staff = staffDocs.map(d => ({ ...d.data, code: d.id }));
+  const checklistDocs = fsRunQuerySync({
+    from: [{ collectionId: 'meda_checklist_weeks' }],
+    where: {
+      compositeFilter: {
+        op: 'AND',
+        filters: [
+          { fieldFilter: { field: { fieldPath: 'week' }, op: 'GREATER_THAN_OR_EQUAL', value: fsEncodeValue(range.firstWeek) } },
+          { fieldFilter: { field: { fieldPath: 'week' }, op: 'LESS_THAN', value: fsEncodeValue(range.nextMonth) } },
+        ],
+      },
+    },
+    limit: 20,
   });
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error('Firestore PATCH hàng đợi lỗi (HTTP ' + res.status + ').');
+  const regDocs = fsRunQuerySync({
+    from: [{ collectionId: 'meda_registration_weeks' }],
+    where: {
+      compositeFilter: {
+        op: 'AND',
+        filters: [
+          { fieldFilter: { field: { fieldPath: 'week' }, op: 'GREATER_THAN_OR_EQUAL', value: fsEncodeValue(range.firstDay) } },
+          { fieldFilter: { field: { fieldPath: 'week' }, op: 'LESS_THAN', value: fsEncodeValue(range.nextMonth) } },
+        ],
+      },
+    },
+    limit: 20,
+  });
+  const firstDayMs = Date.parse(range.firstDay + 'T00:00:00+07:00');
+  const nextMonthMs = Date.parse(range.nextMonth + 'T00:00:00+07:00');
+  const subDocs = fsRunQuerySync({
+    from: [{ collectionId: 'meda_checklist_submissions' }],
+    where: {
+      compositeFilter: {
+        op: 'AND',
+        filters: [
+          { fieldFilter: { field: { fieldPath: 'submittedAt' }, op: 'GREATER_THAN_OR_EQUAL', value: fsEncodeValue(firstDayMs) } },
+          { fieldFilter: { field: { fieldPath: 'submittedAt' }, op: 'LESS_THAN', value: fsEncodeValue(nextMonthMs) } },
+        ],
+      },
+    },
+    orderBy: [{ field: { fieldPath: 'submittedAt' }, direction: 'DESCENDING' }],
+    limit: 400,
+  });
+  let connDoc = null;
+  try { connDoc = fsGetDocSync('meda_operations/checklist'); } catch { /* optional */ }
+  const rawStart = connDoc?.matchingSince ?? connDoc?.activatedAt;
+  const checklistStart = connDoc?.matchingEnabled === false
+    ? null
+    : (typeof rawStart === 'number' && Number.isFinite(rawStart) ? Number(rawStart) : null);
+
+  const summary = performanceSummaryRows(
+    staff,
+    {
+      checklists: checklistDocs.map(d => d.data),
+      registrations: regDocs.map(d => d.data),
+      submissions: subDocs.map(d => ({ ...d.data, id: d.id })),
+    },
+    range,
+    checklistStart,
+    now,
+  );
+  return summary.map(r => performanceToSheetRow(targetMonth, r));
+}
+
+function _syncSpreadsheetUnlocked(props, opts = {}) {
+  const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+  let sheetsOps = null;
+  try { sheetsOps = fsGetDocSync('meda_operations/sheets'); } catch { /* optional */ }
+
+  let autoSync = props.getProperty(SHEET_KEYS.autoSync) !== 'false';
+  if (typeof sheetsOps?.autoSync === 'boolean') autoSync = sheetsOps.autoSync;
+  if (typeof opts.autoSyncOverride === 'boolean') autoSync = opts.autoSyncOverride;
+
+  if (!opts.forceManual && !autoSync) {
+    props.setProperty(SHEET_KEYS.autoSync, 'false');
+    return {
+      ok: true,
+      status: 200,
+      data: { skipped: true, reason: 'autoSync-disabled', autoSync: false },
+      added: 0,
+      error: null,
+    };
+  }
+
+  const sheetId = parseSheetId(
+    opts.sheetIdOverride || sheetsOps?.sheetId || props.getProperty(SHEET_KEYS.sheetId) || '',
+  );
+  if (!sheetId) {
+    if (opts.forceManual) {
+      return { ok: false, status: 400, data: null, error: 'Thiếu MEDA_SHEET_ID hợp lệ.' };
+    }
+    return { ok: true, status: 200, data: { skipped: true, reason: 'no-sheet-id' }, added: 0, error: null };
+  }
+
+  props.setProperty(SHEET_KEYS.sheetId, sheetId);
+  props.setProperty(SHEET_KEYS.autoSync, String(autoSync));
+
+  let spreadsheet;
+  try {
+    spreadsheet = openSpreadsheetOrError(sheetId);
+  } catch (err) {
+    const errMsg = String(err?.message || err || 'Không mở được Google Sheet.').slice(0, 300);
+    props.setProperty(SHEET_KEYS.lastError, errMsg);
+    try {
+      fsPatchDocSync('meda_operations/sheets', { sheetId, autoSync, lastSyncError: errMsg, updatedAt: now });
+    } catch { /* metadata best-effort */ }
+    return { ok: false, status: 400, data: null, error: errMsg };
+  }
+
+  const dauCaHeaders = opts.dauCaHeaders || DAU_CA_HEADERS;
+  const cuoiCaHeaders = opts.cuoiCaHeaders || CUOI_CA_HEADERS;
+  const performanceHeaders = opts.performanceHeaders || PERFORMANCE_HEADERS;
+  const { dauCaSheet, cuoiCaSheet, perfSheet } = ensureAllMedaSheets(spreadsheet, {
+    dauCaHeaders,
+    cuoiCaHeaders,
+    performanceHeaders,
+  });
+
+  let dauCaAdded = 0;
+  let cuoiCaAdded = 0;
+  let perfCount = 0;
+
+  const prevCursorSheetId = props.getProperty(SHEET_KEYS.cursorSheetId) || '';
+  let cursor = (opts.forceFullBackfill || prevCursorSheetId !== sheetId)
+    ? 0
+    : (Number(props.getProperty(SHEET_KEYS.cursor)) || 0);
+  props.setProperty(SHEET_KEYS.cursorSheetId, sheetId);
+
+  if (opts.pullFromFirestore !== false) {
+    const BATCH_LIMIT = 150;
+    for (let page = 0; page < 4; page++) {
+      const queryCursor = cursor;
+      const structuredQuery = {
+        from: [{ collectionId: 'meda_checklist_submissions' }],
+        orderBy: [{ field: { fieldPath: 'submittedAt' }, direction: 'ASCENDING' }],
+        limit: BATCH_LIMIT,
+      };
+      if (queryCursor > 0) {
+        structuredQuery.where = {
+          fieldFilter: {
+            field: { fieldPath: 'submittedAt' },
+            op: 'GREATER_THAN',
+            value: fsEncodeValue(queryCursor),
+          },
+        };
+      }
+      const batchDocs = fsRunQuerySync(structuredQuery);
+      if (!batchDocs.length) break;
+
+      const fsDauRows = [];
+      const fsCuoiRows = [];
+      let maxTs = queryCursor;
+      for (const docItem of batchDocs) {
+        const raw = { ...docItem.data, id: docItem.id };
+        maxTs = Math.max(maxTs, Number(raw.submittedAt) || 0);
+        const withDriveLinks = uploadDataUrlPhotosToDrive(raw);
+        if (withDriveLinks.reportType === 'dau_ca') {
+          fsDauRows.push(submissionToDauCaRow(withDriveLinks));
+        } else {
+          fsCuoiRows.push(submissionToCuoiCaRow(withDriveLinks));
+        }
+      }
+      dauCaAdded += appendUniqueRows(dauCaSheet, dauCaHeaders, fsDauRows);
+      cuoiCaAdded += appendUniqueRows(cuoiCaSheet, cuoiCaHeaders, fsCuoiRows);
+      cursor = maxTs;
+      props.setProperty(SHEET_KEYS.cursor, String(maxTs));
+      if (batchDocs.length < BATCH_LIMIT || maxTs <= queryCursor) break;
+    }
+  }
+
+  if (Array.isArray(opts.clientDauCaRows) && opts.clientDauCaRows.length) {
+    dauCaAdded += appendUniqueRows(dauCaSheet, dauCaHeaders, opts.clientDauCaRows);
+  }
+  if (Array.isArray(opts.clientCuoiCaRows) && opts.clientCuoiCaRows.length) {
+    cuoiCaAdded += appendUniqueRows(cuoiCaSheet, cuoiCaHeaders, opts.clientCuoiCaRows);
+  }
+
+  const targetMonth = String(opts.month || '').trim() ||
+    new Intl.DateTimeFormat('sv-SE', { timeZone: TIME_ZONE }).format(new Date(now)).slice(0, 7);
+
+  if (Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
+    perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, opts.clientPerformanceRows);
+  } else if (opts.syncPerformance !== false) {
+    try {
+      const perfRows = computePerformanceSheetRowsSync(targetMonth, now);
+      if (perfRows.length) {
+        perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, perfRows);
+      }
+    } catch (perfErr) {
+      console.warn('Sheet perf sync:', perfErr?.message || perfErr);
+    }
+  }
+
+  const added = dauCaAdded + cuoiCaAdded;
+  const sheetTitle = typeof spreadsheet.getName === 'function' ? String(spreadsheet.getName() || '') : '';
+  const hasPrevSync = Boolean(sheetsOps?.lastSyncedAt);
+  const persistCount = (added > 0 || opts.forceManual) ? added : (Number(sheetsOps?.lastSyncedCount) || 0);
+  props.setProperties({
+    [SHEET_KEYS.sheetId]: sheetId,
+    [SHEET_KEYS.autoSync]: String(autoSync),
+    [SHEET_KEYS.lastSyncAt]: String(now),
+    [SHEET_KEYS.lastSyncCount]: String(persistCount),
+    [SHEET_KEYS.lastError]: '',
+    [SHEET_KEYS.title]: sheetTitle,
+  });
+
+  if (
+    opts.forceManual ||
+    added > 0 ||
+    perfCount > 0 ||
+    Boolean(sheetsOps?.lastSyncError) ||
+    sheetTitle !== (sheetsOps?.sheetTitle || '') ||
+    typeof opts.autoSyncOverride === 'boolean' ||
+    !hasPrevSync
+  ) {
+    try {
+      fsPatchDocSync('meda_operations/sheets', {
+        sheetId,
+        autoSync,
+        sheetTitle,
+        lastSyncedAt: now,
+        lastSyncedCount: persistCount,
+        lastSyncError: '',
+      });
+    } catch { /* metadata best-effort */ }
+  }
+
+  if (autoSync) {
+    try {
+      ensureScheduledTrigger(props, { scheduleImmediate: false });
+    } catch { /* non-fatal */ }
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      added,
+      dauCaAdded,
+      cuoiCaAdded,
+      perfCount,
+      sheetTitle,
+      autoSync,
+      tabNames: SHEET_TAB_NAMES,
+      syncedAt: now,
+    },
+    added,
+    error: null,
+  };
+}
+
+function runSheetAutoSyncSync(props, opts = {}) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return {
+      ok: false,
+      status: 429,
+      data: null,
+      error: 'Google Sheet đang được đồng bộ bởi lượt khác, thử lại sau vài giây.',
+    };
+  }
+  try {
+    return _syncSpreadsheetUnlocked(props, opts);
+  } catch (error) {
+    const errMsg = String(error?.message || error || 'Lỗi đồng bộ Google Sheet.').slice(0, 300);
+    try {
+      props.setProperty(SHEET_KEYS.lastError, errMsg);
+      fsPatchDocSync('meda_operations/sheets', { lastSyncError: errMsg, updatedAt: Date.now() });
+    } catch { /* best-effort */ }
+    return { ok: false, status: 500, data: null, error: errMsg };
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -1326,10 +1674,14 @@ function handleWebhook(e) {
     }
 
     const expectedSecret = props.getProperty('MEDA_WEBHOOK_SECRET')?.trim();
-    // Flush queue only delivers authenticated records fetched directly from Firestore `meda_zalo_queue`.
+    // Flush queue & auto Sheet sync only read/write authenticated Firestore records directly.
     if (body.action === 'flushQueue') {
       const allowForce = !expectedSecret || body.secret === expectedSecret;
       return handleFlushQueueAction(props, body, { allowForce });
+    }
+    if (body.action === 'syncSheetAuto') {
+      const allowForce = !expectedSecret || body.secret === expectedSecret;
+      return handleSyncSheetAutoAction(props, body, { allowForce });
     }
 
     if (expectedSecret && body.secret !== expectedSecret) {

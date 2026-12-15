@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import cycle from '../functions/cycle.js';
 import scheduling from '../functions/scheduling.js';
 import zalo from '../functions/zalo.js';
 import workforce from '../functions/workforce.js';
 import checklist from '../functions/checklist.js';
 import spark from '../scripts/spark-operations.cjs';
+import firestoreRest from '../scripts/firestore-rest.cjs';
 import {
   DEFAULT_CHECKLIST_TEMPLATES,
   cloneDefaultTemplates,
@@ -50,6 +52,7 @@ import {
   parseSheetId,
   toCsvContent,
   syncToGoogleSheetWebhook,
+  triggerAutoSheetSync,
 } from '../js/sheets-export.js';
 import { monthRange, performanceSummaryRows } from '../js/workforce-report.js';
 import {
@@ -818,4 +821,323 @@ test('24/7 worker status/control client helpers, web checklist bootstrap, and pu
   });
   assert.equal(formActivated, 2000);
   assert.equal(db.store.get('meda_operations/checklist').formId, 'new_form_id_123');
+});
+
+test('Google Sheet auto-sync rejects HTML responses, fixes Firestore ">" operator, creates 3 tabs, and syncs incrementally', async () => {
+  const { createFirestore, encodeFields } = firestoreRest;
+  const origFetch = globalThis.fetch;
+
+  // 1. Client helpers must reject HTML / non-JSON responses instead of reporting fake success
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.action === 'sync-sheet') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<!DOCTYPE html><html><body>Google Accounts Login</body></html>',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        ok: true,
+        status: 200,
+        data: { added: 2, dauCaAdded: 1, cuoiCaAdded: 1, perfCount: 3, sheetTitle: 'Mê Đá Sheet', tabNames: ['Checklist_DauCa', 'Checklist_CuoiCa_KiemKe', 'DanhGia_HieuSuat'] },
+        added: 2,
+        error: null,
+      }),
+    };
+  };
+  try {
+    await assert.rejects(
+      syncToGoogleSheetWebhook('https://script.google.com/macros/s/demo-deploy/exec', '', {
+        sheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz_12345',
+        month: '2027-01',
+        submissions: [],
+      }),
+      /không trả về JSON hợp lệ/i,
+    );
+
+    const autoRes = await triggerAutoSheetSync('https://script.google.com/macros/s/demo-deploy/exec', { month: '2027-01' });
+    assert.equal(autoRes.ok, true);
+    assert.equal(autoRes.added, 2);
+    assert.equal(autoRes.perfCount, 3);
+    assert.equal(autoRes.sheetTitle, 'Mê Đá Sheet');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 2. firestore-rest.cjs must encode ">" as GREATER_THAN
+  let capturedQuery = null;
+  const fsClient = createFirestore({
+    projectId: 'lichlammeda',
+    newId: () => 'id1',
+    async request(path, data) {
+      capturedQuery = { path, data };
+      return [];
+    },
+  });
+  await fsClient.collection('meda_checklist_submissions').where('submittedAt', '>', 1000).orderBy('submittedAt', 'asc').get();
+  assert.equal(capturedQuery.data.structuredQuery.where.fieldFilter.op, 'GREATER_THAN');
+  assert.equal(capturedQuery.data.structuredQuery.where.fieldFilter.value.integerValue, '1000');
+
+  // 3. Apps Script backend handleWebhook & handleGet with mocked Google Apps Script runtime
+  const require = createRequire(import.meta.url);
+  const gasEntry = require('../scripts/apps-script-entry.cjs');
+
+  const propMap = new Map([['MEDA_WEBHOOK_SECRET', 'sec_live']]);
+  const books = new Map();
+  function makeMockSpreadsheet(id, title = 'MeDa Sheet ' + id) {
+    const sheets = new Map();
+    const createTab = name => {
+      const grid = [];
+      return {
+        _name: name,
+        _grid: grid,
+        appendRow(row) {
+          grid.push([...row]);
+        },
+        insertSheet() {
+          throw new Error('use spreadsheet');
+        },
+        setFrozenRows() {},
+        getLastRow() {
+          return grid.length;
+        },
+        getRange(row, col, numRows, numCols) {
+          return {
+            setFontWeight() {},
+            clearContent() {
+              grid.splice(row - 1, numRows);
+            },
+            getValues() {
+              const out = [];
+              for (let r = 0; r < numRows; r++) {
+                const src = grid[row - 1 + r] || [];
+                const slice = [];
+                for (let c = 0; c < numCols; c++) slice.push(src[col - 1 + c] ?? '');
+                out.push(slice);
+              }
+              return out;
+            },
+            setValues(vals) {
+              for (let r = 0; r < vals.length; r++) {
+                while (grid.length < row - 1 + r + 1) grid.push([]);
+                for (let c = 0; c < vals[r].length; c++) {
+                  grid[row - 1 + r][col - 1 + c] = vals[r][c];
+                }
+              }
+            },
+          };
+        },
+      };
+    };
+    return {
+      _sheets: sheets,
+      getName: () => title,
+      getSheetByName: name => sheets.get(name) || null,
+      insertSheet: name => {
+        const s = createTab(name);
+        sheets.set(name, s);
+        return s;
+      },
+    };
+  }
+  books.set('1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET1', makeMockSpreadsheet('1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET1', 'Mê Đá Chính'));
+  books.set('1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET2', makeMockSpreadsheet('1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET2', 'Mê Đá Mới'));
+
+  const fsDocs = new Map([
+    ['meda_operations/sheets', { sheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET1', autoSync: true }],
+    ['meda_staff/NV01', { name: 'Đỗ Hà', active: true }],
+    ['meda_checklist_submissions/sub_100', {
+      reportType: 'dau_ca',
+      employee: 'Đỗ Hà',
+      matchedCode: 'NV01',
+      date: '2027-01-04',
+      shift: 'C',
+      submittedAt: 100,
+      status: 'on-time',
+      lateMinutes: 0,
+      assessment: { completed: 8, incomplete: 0 },
+      structured: { openCheckin: 'Đạt' },
+    }],
+    ['meda_checklist_submissions/sub_200', {
+      reportType: 'cuoi_ca',
+      employee: 'Đỗ Hà',
+      matchedCode: 'NV01',
+      date: '2027-01-04',
+      shift: 'C',
+      submittedAt: 200,
+      status: 'on-time',
+      seedingCount: 3,
+      assessment: { completed: 6, incomplete: 0 },
+      structured: { dailyOrders: '45' },
+    }],
+  ]);
+
+  const savedGlobals = {
+    PropertiesService: globalThis.PropertiesService,
+    LockService: globalThis.LockService,
+    SpreadsheetApp: globalThis.SpreadsheetApp,
+    UrlFetchApp: globalThis.UrlFetchApp,
+    ContentService: globalThis.ContentService,
+    ScriptApp: globalThis.ScriptApp,
+    Session: globalThis.Session,
+  };
+
+  globalThis.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: k => (propMap.has(k) ? propMap.get(k) : null),
+      setProperty: (k, v) => propMap.set(k, String(v)),
+      setProperties: obj => {
+        for (const [k, v] of Object.entries(obj)) propMap.set(k, String(v));
+      },
+      deleteProperty: k => propMap.delete(k),
+    }),
+  };
+  globalThis.LockService = {
+    getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }),
+  };
+  globalThis.SpreadsheetApp = {
+    openById: id => {
+      if (id === '1AbCdEfGhIjKlMnOpQrStUvWxYz_FORBID') throw new Error('You do not have permission');
+      const book = books.get(id);
+      if (!book) throw new Error('Not found');
+      return book;
+    },
+  };
+  globalThis.ScriptApp = {
+    getOAuthToken: () => 'mock-oauth-token',
+    getProjectTriggers: () => [{ getHandlerFunction: () => 'medaScheduledWork' }],
+  };
+  globalThis.Session = {
+    getEffectiveUser: () => ({ getEmail: () => 'deployer@meda.test' }),
+  };
+  globalThis.ContentService = {
+    MimeType: { JSON: 'application/json' },
+    createTextOutput: text => ({ getContentText: () => text, setMimeType() { return this; } }),
+  };
+  globalThis.UrlFetchApp = {
+    fetch(url, opts) {
+      const method = String(opts?.method || 'get').toLowerCase();
+      if (url.includes(':runQuery')) {
+        const sq = JSON.parse(opts.payload).structuredQuery;
+        const col = sq.from[0].collectionId;
+        const rows = [];
+        for (const [path, data] of fsDocs.entries()) {
+          if (!path.startsWith(col + '/')) continue;
+          const filter = sq.where?.fieldFilter;
+          if (filter?.field?.fieldPath === 'submittedAt' && filter.op === 'GREATER_THAN') {
+            const threshold = Number(filter.value.integerValue);
+            if (!(Number(data.submittedAt) > threshold)) continue;
+          }
+          rows.push({
+            document: {
+              name: 'projects/lichlammeda/databases/(default)/documents/' + path,
+              fields: encodeFields(data),
+            },
+          });
+        }
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify(rows) };
+      }
+      const docMatch = url.match(/\/documents\/([^?]+)/);
+      if (docMatch) {
+        const docPath = decodeURIComponent(docMatch[1]);
+        if (method === 'get') {
+          if (!fsDocs.has(docPath)) return { getResponseCode: () => 404, getContentText: () => '{}' };
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({ fields: encodeFields(fsDocs.get(docPath)) }),
+          };
+        }
+        if (method === 'patch') {
+          const prev = fsDocs.get(docPath) || {};
+          const incomingFields = JSON.parse(opts.payload).fields || {};
+          const decoded = firestoreRest.decodeFields(incomingFields);
+          fsDocs.set(docPath, { ...prev, ...decoded });
+          return { getResponseCode: () => 200, getContentText: () => '{}' };
+        }
+      }
+      return { getResponseCode: () => 404, getContentText: () => '{}' };
+    },
+  };
+
+  try {
+    // 3a. syncSheetAuto works WITHOUT secret & syncs all 3 tabs + Firestore submissions
+    const r1 = JSON.parse(
+      gasEntry.handleWebhook({ postData: { contents: JSON.stringify({ action: 'syncSheetAuto', month: '2027-01' }) } }).getContentText(),
+    );
+    assert.equal(r1.ok, true);
+    assert.equal(r1.data.added, 2);
+    assert.equal(r1.data.sheetTitle, 'Mê Đá Chính');
+    assert.deepEqual(r1.data.tabNames, ['Checklist_DauCa', 'Checklist_CuoiCa_KiemKe', 'DanhGia_HieuSuat']);
+    const book1 = books.get('1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET1');
+    assert.equal(book1.getSheetByName('Checklist_DauCa').getLastRow(), 2);
+    assert.equal(book1.getSheetByName('Checklist_CuoiCa_KiemKe').getLastRow(), 2);
+    assert.equal(book1.getSheetByName('DanhGia_HieuSuat').getLastRow(), 2);
+    assert.equal(propMap.get('MEDA_SHEET_CURSOR'), '200');
+
+    // 3b. Adding 1 new submission syncs only the new row incrementally
+    fsDocs.set('meda_checklist_submissions/sub_300', {
+      reportType: 'dau_ca',
+      employee: 'Đỗ Hà',
+      matchedCode: 'NV01',
+      date: '2027-01-05',
+      shift: 'C',
+      submittedAt: 300,
+      status: 'late',
+      lateMinutes: 12,
+      assessment: { completed: 7, incomplete: 1 },
+    });
+    const r2 = JSON.parse(
+      gasEntry.handleWebhook({ postData: { contents: JSON.stringify({ action: 'syncSheetAuto', month: '2027-01' }) } }).getContentText(),
+    );
+    assert.equal(r2.ok, true);
+    assert.equal(r2.data.added, 1);
+    assert.equal(book1.getSheetByName('Checklist_DauCa').getLastRow(), 3);
+    assert.equal(propMap.get('MEDA_SHEET_CURSOR'), '300');
+
+    // 3c. Switching to a new sheetId via meda_operations/sheets auto-resets cursor & backfills all 3 rows!
+    fsDocs.set('meda_operations/sheets', { sheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET2', autoSync: true });
+    const r3 = JSON.parse(
+      gasEntry.handleWebhook({ postData: { contents: JSON.stringify({ action: 'syncSheetAuto', month: '2027-01' }) } }).getContentText(),
+    );
+    assert.equal(r3.ok, true);
+    assert.equal(r3.data.added, 3);
+    assert.equal(r3.data.sheetTitle, 'Mê Đá Mới');
+
+    // 3d. autoSync = false skips background/employee triggers
+    fsDocs.set('meda_operations/sheets', { sheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET2', autoSync: false });
+    const r4 = JSON.parse(
+      gasEntry.handleWebhook({ postData: { contents: JSON.stringify({ action: 'syncSheetAuto', month: '2027-01' }) } }).getContentText(),
+    );
+    assert.equal(r4.ok, true);
+    assert.equal(r4.data.skipped, true);
+
+    // 3e. Unshared Google Sheet returns actionable Editor email hint & records lastSyncError
+    const r5 = JSON.parse(
+      gasEntry.handleWebhook({
+        postData: {
+          contents: JSON.stringify({
+            action: 'sync-sheet',
+            secret: 'sec_live',
+            sheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz_FORBID',
+            month: '2027-01',
+          }),
+        },
+      }).getContentText(),
+    );
+    assert.equal(r5.ok, false);
+    assert.match(r5.error, /deployer@meda\.test/);
+    assert.match(fsDocs.get('meda_operations/sheets').lastSyncError, /deployer@meda\.test/);
+
+    // 3f. handleGet() reports sheets summary cleanly
+    const health = JSON.parse(gasEntry.handleGet({}).getContentText());
+    assert.equal(health.ok, true);
+    assert.equal(health.data.sheets.configured, true);
+    assert.match(health.data.sheets.lastError, /deployer@meda\.test/);
+  } finally {
+    Object.assign(globalThis, savedGlobals);
+  }
 });

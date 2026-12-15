@@ -38,6 +38,7 @@ import {
 } from '@/lib/employee-db';
 import { createFirebaseClient, FirebaseApi, PublicStaffMember } from '@/lib/firebase-service';
 import { ChecklistSubmission } from '@/lib/workforce-report';
+import { triggerAutoSheetSync } from '@/lib/sheets-export';
 import { DEFAULT_ZALO_PUBLIC, ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage, normalizeZaloPublic } from '@/lib/zalo-flow';
 import { cn } from '@/lib/utils';
 import { ChecklistDrawer, LocalSubmittedItem } from './checklist-drawer';
@@ -385,6 +386,9 @@ export function EmployeeShell() {
         }
       }
       if (syncedCount > 0) {
+        if (zaloPublicRef.current.relayUrl) {
+          void triggerAutoSheetSync(zaloPublicRef.current.relayUrl).catch(() => {});
+        }
         toast.success(`Đã đồng bộ ${syncedCount} phiếu checklist lên máy chủ ✓`);
       } else if (!silent && failedCount > 0) {
         toast.error(`Chưa đồng bộ được ${failedCount} phiếu, sẽ thử lại khi mạng ổn định.`);

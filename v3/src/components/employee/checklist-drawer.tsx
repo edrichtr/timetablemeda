@@ -30,6 +30,7 @@ import {
   saveLocalHistory,
 } from '@/lib/employee-db';
 import { compressPhotoToBlob, compressPhotoToDataUrl, cn, fmtDateTime, shortSubmissionCode } from '@/lib/utils';
+import { triggerAutoSheetSync } from '@/lib/sheets-export';
 import { ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
 import type { FirebaseApi, PublicStaffMember } from '@/lib/firebase-service';
 import { StaffIdentityFields } from './staff-picker';
@@ -438,6 +439,10 @@ export function ChecklistDrawer({
       }
 
       const docId = await api.submitWebChecklist(payload);
+
+      if (zaloPublic.relayUrl) {
+        void triggerAutoSheetSync(zaloPublic.relayUrl).catch(() => {});
+      }
 
       let zaloDelivered = false;
       if (activeTemplate.notifyZalo !== false) {

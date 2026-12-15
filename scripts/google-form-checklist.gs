@@ -63,7 +63,7 @@ var MedaAutomation = (() => {
         if ("arrayValue" in value) return (value.arrayValue.values || []).map(decode);
         throw new Error("Ki\u1EC3u d\u1EEF li\u1EC7u Firestore kh\xF4ng \u0111\u01B0\u1EE3c d\xF9ng trong l\u1ECBch l\xE0m vi\u1EC7c.");
       }
-      var operators = { "==": "EQUAL", ">=": "GREATER_THAN_OR_EQUAL", "<=": "LESS_THAN_OR_EQUAL", "<": "LESS_THAN" };
+      var operators = { "==": "EQUAL", ">": "GREATER_THAN", ">=": "GREATER_THAN_OR_EQUAL", "<=": "LESS_THAN_OR_EQUAL", "<": "LESS_THAN" };
       function createFirestore({ projectId, request, newId, wait = () => {
       } }) {
         const documents = "projects/" + projectId + "/databases/(default)/documents";
@@ -184,7 +184,7 @@ var MedaAutomation = (() => {
   // functions/cycle.js
   var require_cycle = __commonJS({
     "functions/cycle.js"(exports, module) {
-      var DAY = 864e5;
+      var DAY2 = 864e5;
       var MINUTE = 6e4;
       var OFFSET = 7 * 36e5;
       var TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -234,11 +234,11 @@ var MedaAutomation = (() => {
         const s = normalizeAutoSchedule(autoSchedule);
         const mondayMs = Date.parse(week + "T00:00:00+07:00");
         const openDaysBeforeMonday = (8 - s.openDay) % 7;
-        const openDayMidnight = mondayMs - openDaysBeforeMonday * DAY;
+        const openDayMidnight = mondayMs - openDaysBeforeMonday * DAY2;
         const opensAtMs = openDayMidnight + parseMinutes(s.openTime) * MINUTE;
         const closeDayOffset = (s.closeDay - s.openDay + 7) % 7;
-        let deadlineMs = openDayMidnight + closeDayOffset * DAY + parseMinutes(s.closeTime) * MINUTE;
-        if (deadlineMs <= opensAtMs) deadlineMs += 7 * DAY;
+        let deadlineMs = openDayMidnight + closeDayOffset * DAY2 + parseMinutes(s.closeTime) * MINUTE;
+        if (deadlineMs <= opensAtMs) deadlineMs += 7 * DAY2;
         return { opensAtMs, deadlineMs, deadline: new Date(deadlineMs).toISOString() };
       }
       function activeMonday(instant, autoSchedule) {
@@ -247,10 +247,10 @@ var MedaAutomation = (() => {
         const local = new Date(instantMs + OFFSET);
         const localMidnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
         const daysSinceMonday = (local.getUTCDay() + 6) % 7;
-        const currentMonMs = localMidnight - daysSinceMonday * DAY;
+        const currentMonMs = localMidnight - daysSinceMonday * DAY2;
         const currentMon = isoDay(new Date(currentMonMs));
-        const nextMon = isoDay(new Date(currentMonMs + 7 * DAY));
-        const prevMon = isoDay(new Date(currentMonMs - 7 * DAY));
+        const nextMon = isoDay(new Date(currentMonMs + 7 * DAY2));
+        const prevMon = isoDay(new Date(currentMonMs - 7 * DAY2));
         if (instantMs >= windowForWeek(nextMon, s).opensAtMs) return nextMon;
         if (instantMs >= windowForWeek(currentMon, s).opensAtMs) return currentMon;
         return prevMon;
@@ -264,7 +264,7 @@ var MedaAutomation = (() => {
         const s = normalizeAutoSchedule(config?.autoSchedule);
         if (!s.enabled) return null;
         const monday = Date.parse(config.week + "T00:00:00+07:00");
-        const week = isoDay(new Date(monday + OFFSET + 7 * DAY));
+        const week = isoDay(new Date(monday + OFFSET + 7 * DAY2));
         return defaultSettings(week, config.per || 2, s);
       }
       function registrationSettings(config, now = Date.now()) {
@@ -669,7 +669,7 @@ var MedaAutomation = (() => {
     "functions/workforce.js"(exports, module) {
       var { SHIFTS, DAY_NAMES, buildSchedule, resultToCells, cleanRegistration } = require_scheduling();
       var { messageRef, queueEntry, buildZaloEventMessage, snapshotVersion } = require_zalo();
-      var DAY = 864e5;
+      var DAY2 = 864e5;
       var MINUTE = 6e4;
       var TIME_ZONE = "Asia/Ho_Chi_Minh";
       var settingsRef = (db) => db.doc("meda_operations/checklist");
@@ -685,7 +685,7 @@ var MedaAutomation = (() => {
       var regsFrom = (snapshot) => snapshot.docs.map((doc) => cleanRegistration({ ...doc.data(), id: doc.id }));
       var dateInVietnam = (now) => new Date(now + 7 * 36e5).toISOString().slice(0, 10);
       var formatInstant = (now) => new Date(now).toLocaleString("vi-VN", { timeZone: TIME_ZONE });
-      var nameKey = (name) => name.trim().normalize("NFD").replace(/\p{Diacritic}/gu, "").replace(/[đĐ]/g, "d").replace(/\s+/g, " ").toLowerCase();
+      var nameKey2 = (name) => name.trim().normalize("NFD").replace(/\p{Diacritic}/gu, "").replace(/[đĐ]/g, "d").replace(/\s+/g, " ").toLowerCase();
       function parseDate(date) {
         if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
         const utc = Date.parse(date + "T00:00:00Z");
@@ -695,15 +695,15 @@ var MedaAutomation = (() => {
         const utc = parseDate(date);
         if (utc === null) return null;
         const weekday = (new Date(utc).getUTCDay() + 6) % 7;
-        return new Date(utc - weekday * DAY).toISOString().slice(0, 10);
+        return new Date(utc - weekday * DAY2).toISOString().slice(0, 10);
       }
-      var dateOfSlot = (week, index) => new Date(parseDate(week) + index * DAY).toISOString().slice(0, 10);
+      var dateOfSlot = (week, index) => new Date(parseDate(week) + index * DAY2).toISOString().slice(0, 10);
       var assignmentsKey = (code, date, shift) => [date, shift, code].join("|");
       function matchStaff(staff, value) {
         const code = value.trim().toUpperCase();
         const exact = staff.find((person) => person.code === code);
         if (exact) return exact;
-        const matches = staff.filter((person) => nameKey(person.name) === nameKey(value));
+        const matches = staff.filter((person) => nameKey2(person.name) === nameKey2(value));
         return matches.length === 1 ? matches[0] : null;
       }
       function staffForRegistration(staff, registration) {
@@ -715,14 +715,14 @@ var MedaAutomation = (() => {
       function matchChecklist(items, employee, date, shift) {
         const byCode = items[assignmentsKey(employee.trim().toUpperCase(), date, shift)];
         if (byCode) return byCode;
-        const matches = Object.values(items).filter((item) => item.date === date && item.shift === shift && nameKey(item.name) === nameKey(employee));
+        const matches = Object.values(items).filter((item) => item.date === date && item.shift === shift && nameKey2(item.name) === nameKey2(employee));
         return matches.length === 1 ? matches[0] : null;
       }
       function shiftFor(value) {
-        const key = nameKey(value);
+        const key = nameKey2(value);
         if (key === "ca sang" || key === "sang" || key === "ca chieu" || key === "chieu") return "C";
         if (key === "ca toi" || key === "toi") return "T1";
-        return SHIFTS.find(([code, label, time]) => [code, label, time, "Ca " + label, code + " - " + label, label + " (" + time + ")"].some((choice) => nameKey(choice) === key))?.[0];
+        return SHIFTS.find(([code, label, time]) => [code, label, time, "Ca " + label, code + " - " + label, label + " (" + time + ")"].some((choice) => nameKey2(choice) === key))?.[0];
       }
       function scheduleMessage(title, week, cells) {
         const days = DAY_NAMES.map((label, day) => {
@@ -979,7 +979,7 @@ var MedaAutomation = (() => {
       function matchesWebSubmission(item, sub) {
         if (!sub || sub.date !== item.date || sub.shift !== item.shift) return false;
         if (sub.matchedCode && sub.matchedCode === item.code) return true;
-        return Boolean(sub.employee && nameKey(sub.employee) === nameKey(item.name));
+        return Boolean(sub.employee && nameKey2(sub.employee) === nameKey2(item.name));
       }
       async function reviewMissingChecklists(db, now) {
         const [settingsSnap, zaloSnap] = await Promise.all([settingsRef(db).get(), zaloPublicRef(db).get()]);
@@ -995,7 +995,7 @@ var MedaAutomation = (() => {
         if (!weekRefs.size) return;
         let recentSubmissions = [];
         try {
-          const subSnap = await db.collection("meda_checklist_submissions").where("submittedAt", ">=", now - 8 * DAY).get();
+          const subSnap = await db.collection("meda_checklist_submissions").where("submittedAt", ">=", now - 8 * DAY2).get();
           recentSubmissions = subSnap.docs.map((d) => d.data());
         } catch {
         }
@@ -1456,7 +1456,8 @@ var MedaAutomation = (() => {
     submissionToCuoiCaRow: () => submissionToCuoiCaRow,
     submissionToDauCaRow: () => submissionToDauCaRow,
     syncToGoogleSheetWebhook: () => syncToGoogleSheetWebhook,
-    toCsvContent: () => toCsvContent
+    toCsvContent: () => toCsvContent,
+    triggerAutoSheetSync: () => triggerAutoSheetSync
   });
   function answerByKeyword(answers, keyword) {
     if (!Array.isArray(answers)) return "";
@@ -1576,14 +1577,59 @@ var MedaAutomation = (() => {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1e3);
   }
-  async function syncToGoogleSheetWebhook(webhookUrl, secret, { sheetId, month, submissions = [], performanceRows = [] }) {
+  function validateWebhookUrl(webhookUrl) {
     const parsed = new URL(webhookUrl);
     if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname))) {
       throw new Error("Webhook URL ph\u1EA3i l\xE0 HTTPS.");
     }
+    return parsed;
+  }
+  async function parseSheetJsonResponse(response) {
+    if (typeof response.text === "function") {
+      const raw = await response.text();
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof response.json === "function") {
+      try {
+        const parsed = await response.json();
+        return parsed && typeof parsed === "object" ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  function toSheetResponse(json, fallbackPerfCount = 0) {
+    return {
+      ok: true,
+      added: Number(json.data?.added ?? json.added ?? 0),
+      dauCaAdded: Number(json.data?.dauCaAdded ?? 0),
+      cuoiCaAdded: Number(json.data?.cuoiCaAdded ?? 0),
+      perfCount: Number(json.data?.perfCount ?? fallbackPerfCount),
+      sheetTitle: String(json.data?.sheetTitle || ""),
+      tabNames: Array.isArray(json.data?.tabNames) ? json.data.tabNames : [],
+      skipped: Boolean(json.data?.skipped),
+      reason: String(json.data?.reason || "")
+    };
+  }
+  async function syncToGoogleSheetWebhook(webhookUrl, secret, {
+    sheetId,
+    month,
+    submissions = [],
+    performanceRows: performanceRows2 = [],
+    pullFromFirestore = true,
+    forceFullBackfill = false,
+    autoSync
+  }) {
+    const parsed = validateWebhookUrl(webhookUrl);
     const dauCaRows = submissions.filter((s) => s.reportType === "dau_ca").map(submissionToDauCaRow);
     const cuoiCaRows = submissions.filter((s) => s.reportType !== "dau_ca").map(submissionToCuoiCaRow);
-    const perfRows = performanceRows.map((row) => performanceToSheetRow(month, row));
+    const perfRows = performanceRows2.map((row) => performanceToSheetRow(month, row));
     const response = await fetch(parsed.href, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -1592,6 +1638,9 @@ var MedaAutomation = (() => {
         secret: secret || void 0,
         sheetId,
         month,
+        pullFromFirestore: pullFromFirestore !== false,
+        forceFullBackfill: Boolean(forceFullBackfill),
+        ...typeof autoSync === "boolean" ? { autoSync } : {},
         dauCaHeaders: DAU_CA_HEADERS,
         dauCaRows,
         cuoiCaHeaders: CUOI_CA_HEADERS,
@@ -1600,14 +1649,76 @@ var MedaAutomation = (() => {
         performanceRows: perfRows
       })
     });
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    let data = null;
-    try {
-      data = await response.json();
-    } catch {
+    const json = await parseSheetJsonResponse(response);
+    if (!json) {
+      throw new Error("Apps Script kh\xF4ng tr\u1EA3 v\u1EC1 JSON h\u1EE3p l\u1EC7 (c\xF3 th\u1EC3 URL /exec sai, c\u1EA7n deploy l\u1EA1i b\u1EA3n m\u1EDBi ho\u1EB7c ch\u01B0a c\u1EA5p quy\u1EC1n Anyone).");
     }
-    if (data && data.ok === false) throw new Error(data.error || "Google Sheet tr\u1EA3 v\u1EC1 l\u1ED7i");
-    return data || { ok: true, dauCaCount: dauCaRows.length, cuoiCaCount: cuoiCaRows.length, perfCount: perfRows.length };
+    if (!response.ok || json.ok === false) {
+      const err = new Error(json.error || "Sync Sheet HTTP " + (json.status || response.status));
+      err.status = Number(json.status || response.status);
+      throw err;
+    }
+    return toSheetResponse(json, perfRows.length);
+  }
+  async function triggerAutoSheetSync(relayUrl, {
+    secret,
+    month,
+    forceFullBackfill = false,
+    forceManual = false,
+    throwOnError = false
+  } = {}) {
+    const empty = {
+      ok: false,
+      added: 0,
+      dauCaAdded: 0,
+      cuoiCaAdded: 0,
+      perfCount: 0,
+      sheetTitle: "",
+      tabNames: [],
+      skipped: true,
+      error: ""
+    };
+    if (!relayUrl || !String(relayUrl).trim()) return empty;
+    let parsed;
+    try {
+      parsed = validateWebhookUrl(String(relayUrl).trim());
+    } catch (err) {
+      const msg = err?.message || "URL Apps Script kh\xF4ng h\u1EE3p l\u1EC7.";
+      if (throwOnError) throw new Error(msg);
+      return { ...empty, error: msg };
+    }
+    try {
+      const response = await fetch(parsed.href, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "syncSheetAuto",
+          secret: secret || void 0,
+          ...month ? { month } : {},
+          forceFullBackfill: Boolean(forceFullBackfill),
+          forceManual: Boolean(forceManual)
+        })
+      });
+      const json = await parseSheetJsonResponse(response);
+      if (!json) {
+        const msg = "Apps Script kh\xF4ng tr\u1EA3 v\u1EC1 JSON h\u1EE3p l\u1EC7 (c\xF3 th\u1EC3 URL /exec sai ho\u1EB7c c\u1EA7n deploy l\u1EA1i b\u1EA3n m\u1EDBi).";
+        if (throwOnError) throw new Error(msg);
+        return { ...empty, skipped: false, error: msg };
+      }
+      if (!response.ok || json.ok === false) {
+        const msg = json.error || "Sync Sheet HTTP " + (json.status || response.status);
+        if (throwOnError) {
+          const err = new Error(msg);
+          err.status = Number(json.status || response.status);
+          throw err;
+        }
+        return { ...empty, skipped: false, error: msg };
+      }
+      return toSheetResponse(json, 0);
+    } catch (err) {
+      if (throwOnError) throw err;
+      return { ...empty, skipped: false, error: err?.message || "Kh\xF4ng g\u1ECDi \u0111\u01B0\u1EE3c Apps Script." };
+    }
   }
   var DAU_CA_HEADERS, CUOI_CA_HEADERS, PERFORMANCE_HEADERS, fmtVn, shiftLabel, statusText, sheetUrlFromId;
   var init_sheets_export = __esm({
@@ -1693,6 +1804,235 @@ var MedaAutomation = (() => {
     }
   });
 
+  // js/workforce-report.js
+  var workforce_report_exports = {};
+  __export(workforce_report_exports, {
+    gradeForScore: () => gradeForScore,
+    monthRange: () => monthRange,
+    performanceRows: () => performanceRows,
+    performanceSummaryRows: () => performanceSummaryRows
+  });
+  function monthRange(month) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return null;
+    const firstDay = month + "-01";
+    const first = /* @__PURE__ */ new Date(firstDay + "T00:00:00Z");
+    const monday = new Date(first.getTime() - (first.getUTCDay() + 6) % 7 * DAY);
+    const firstWeek = monday.toISOString().slice(0, 10);
+    first.setUTCMonth(first.getUTCMonth() + 1);
+    return { firstDay, firstWeek, nextMonth: first.toISOString().slice(0, 10) };
+  }
+  function performanceRows(staff, data, range, checklistStart, now = Date.now()) {
+    const names = new Map(staff.map((person) => [person.code, person.name]));
+    const rows = /* @__PURE__ */ new Map();
+    function employee(code, name) {
+      if (!rows.has(code)) {
+        rows.set(code, {
+          code,
+          name: names.get(code) || name,
+          onTime: 0,
+          late: 0,
+          missing: 0,
+          registered: 0,
+          missedRegistration: 0,
+          completed: 0,
+          incomplete: 0
+        });
+      }
+      return rows.get(code);
+    }
+    for (const person of staff) if (person.active) employee(person.code, person.name);
+    for (const week of data.checklists || []) {
+      for (const item of Object.values(week.items || {})) {
+        if (item.date < range.firstDay || item.date >= range.nextMonth || item.endsAt > now) continue;
+        const tracked = item.notified || Number.isFinite(checklistStart) && item.startsAt >= checklistStart;
+        if (item.submittedAt == null && !tracked) continue;
+        const row = employee(item.code, item.name);
+        if (item.submittedAt == null) row.missing++;
+        else if (item.submittedAt <= item.endsAt) row.onTime++;
+        else row.late++;
+        row.completed += item.assessment?.completed ?? 0;
+        row.incomplete += item.assessment?.incomplete ?? 0;
+      }
+    }
+    for (const week of data.registrations || []) {
+      for (const result of week.employees || []) {
+        const row = employee(result.code, result.name);
+        if (result.registered) row.registered++;
+        else row.missedRegistration++;
+      }
+    }
+    return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, "vi") || a.code.localeCompare(b.code));
+  }
+  function gradeForScore(score) {
+    if (score === null || score === void 0) return "Ch\u01B0a c\xF3 d\u1EEF li\u1EC7u";
+    if (score >= 90) return "Xu\u1EA5t s\u1EAFc";
+    if (score >= 75) return "T\u1ED1t";
+    if (score >= 60) return "C\u1EA7n c\u1EA3i thi\u1EC7n";
+    return "C\u1EA3nh b\xE1o";
+  }
+  function performanceSummaryRows(staff, data, range, checklistStart, now = Date.now()) {
+    const names = new Map(staff.map((person) => [person.code, person.name]));
+    const byName = /* @__PURE__ */ new Map();
+    for (const person of staff) {
+      const k = nameKey(person.name);
+      if (!byName.has(k)) byName.set(k, []);
+      byName.get(k).push(person);
+    }
+    const rows = /* @__PURE__ */ new Map();
+    function employee(code, name) {
+      const safeCode = code || "NAME:" + nameKey(name);
+      if (!rows.has(safeCode)) {
+        rows.set(safeCode, {
+          code: safeCode,
+          name: names.get(safeCode) || name || safeCode,
+          onTime: 0,
+          late: 0,
+          missing: 0,
+          openOnTime: 0,
+          openLate: 0,
+          openMissing: 0,
+          closeOnTime: 0,
+          closeLate: 0,
+          closeMissing: 0,
+          totalLateMinutes: 0,
+          registered: 0,
+          missedRegistration: 0,
+          completed: 0,
+          incomplete: 0,
+          seedingCount: 0,
+          score: null,
+          grade: "Ch\u01B0a c\xF3 d\u1EEF li\u1EC7u"
+        });
+      }
+      return rows.get(safeCode);
+    }
+    for (const person of staff) if (person.active) employee(person.code, person.name);
+    const coveredEnd = /* @__PURE__ */ new Set();
+    const coveredOpen = /* @__PURE__ */ new Set();
+    for (const week of data.checklists || []) {
+      for (const item of Object.values(week.items || {})) {
+        if (item.date < range.firstDay || item.date >= range.nextMonth) continue;
+        const openDueAt = Number.isFinite(item.openDueAt) ? item.openDueAt : item.startsAt + 30 * 6e4;
+        const key = [item.date, item.shift, item.code].join("|");
+        if (item.openSubmittedAt != null) {
+          coveredOpen.add(key);
+          const row = employee(item.code, item.name);
+          if (item.openSubmittedAt <= openDueAt) {
+            row.openOnTime++;
+            row.onTime++;
+          } else {
+            row.openLate++;
+            row.late++;
+            row.totalLateMinutes += Math.max(1, Math.ceil((item.openSubmittedAt - openDueAt) / 6e4));
+          }
+        } else if (openDueAt <= now && (item.openNotified || Number.isFinite(checklistStart) && item.startsAt >= checklistStart)) {
+          coveredOpen.add(key);
+          const row = employee(item.code, item.name);
+          row.openMissing++;
+          row.missing++;
+        }
+        if (item.endsAt <= now) {
+          const tracked = item.notified || Number.isFinite(checklistStart) && item.startsAt >= checklistStart;
+          if (item.submittedAt != null || tracked) {
+            coveredEnd.add(key);
+            const row = employee(item.code, item.name);
+            if (item.submittedAt == null) {
+              row.closeMissing++;
+              row.missing++;
+            } else if (item.submittedAt <= item.endsAt) {
+              row.closeOnTime++;
+              row.onTime++;
+            } else {
+              row.closeLate++;
+              row.late++;
+            }
+            row.completed += item.assessment?.completed ?? 0;
+            row.incomplete += item.assessment?.incomplete ?? 0;
+          }
+        }
+      }
+    }
+    const seenSubKeys = /* @__PURE__ */ new Set();
+    for (const sub of data.submissions || []) {
+      if (!sub.date || sub.date < range.firstDay || sub.date >= range.nextMonth) continue;
+      let code = sub.matchedCode || null;
+      if (!code && sub.employee) {
+        const matched = byName.get(nameKey(sub.employee)) || [];
+        if (matched.length === 1) code = matched[0].code;
+      }
+      const row = employee(code, sub.employee);
+      const seeding = Number(sub.seedingCount ?? sub.structured?.seedingCount ?? 0);
+      if (Number.isFinite(seeding) && seeding > 0) row.seedingCount += seeding;
+      const slotKey = [sub.date, sub.shift || "", row.code].join("|");
+      const reportType = sub.reportType || "cuoi_ca";
+      if (reportType === "dau_ca") {
+        if (!coveredOpen.has(slotKey) && !seenSubKeys.has("open|" + slotKey)) {
+          seenSubKeys.add("open|" + slotKey);
+          if (sub.status === "late") {
+            row.openLate++;
+            row.late++;
+            row.totalLateMinutes += Number(sub.lateMinutes || 1);
+          } else {
+            row.openOnTime++;
+            row.onTime++;
+          }
+          row.completed += sub.assessment?.completed ?? 0;
+          row.incomplete += sub.assessment?.incomplete ?? 0;
+        }
+      } else if (!coveredEnd.has(slotKey) && !seenSubKeys.has("end|" + slotKey)) {
+        seenSubKeys.add("end|" + slotKey);
+        if (sub.status === "late") {
+          row.closeLate++;
+          row.late++;
+        } else {
+          row.closeOnTime++;
+          row.onTime++;
+        }
+        row.completed += sub.assessment?.completed ?? 0;
+        row.incomplete += sub.assessment?.incomplete ?? 0;
+      }
+    }
+    for (const week of data.registrations || []) {
+      for (const result of week.employees || []) {
+        const row = employee(result.code, result.name);
+        if (result.registered) row.registered++;
+        else row.missedRegistration++;
+      }
+    }
+    for (const row of rows.values()) {
+      const totalTimely = row.onTime + row.late + row.missing;
+      const totalAssessed = row.completed + row.incomplete;
+      const totalRegs = row.registered + row.missedRegistration;
+      let weighted = 0;
+      let weightSum = 0;
+      if (totalTimely > 0) {
+        const timelyPct = (row.onTime + row.late * 0.5) / totalTimely * 100;
+        weighted += timelyPct * 0.5;
+        weightSum += 0.5;
+      }
+      if (totalAssessed > 0) {
+        const qualityPct = row.completed / totalAssessed * 100;
+        weighted += qualityPct * 0.4;
+        weightSum += 0.4;
+      }
+      if (totalRegs > 0) {
+        const regPct = row.registered / totalRegs * 100;
+        weighted += regPct * 0.1;
+        weightSum += 0.1;
+      }
+      row.score = weightSum > 0 ? Math.round(weighted / weightSum) : null;
+      row.grade = gradeForScore(row.score);
+    }
+    return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, "vi") || a.code.localeCompare(b.code));
+  }
+  var DAY, nameKey;
+  var init_workforce_report = __esm({
+    "js/workforce-report.js"() {
+      DAY = 864e5;
+      nameKey = (name) => String(name || "").trim().normalize("NFC").replace(/\p{Diacritic}/gu, "").replace(/[đĐ]/g, "d").replace(/\s+/g, " ").toLowerCase();
+    }
+  });
+
   // scripts/apps-script-entry.cjs
   var require_apps_script_entry = __commonJS({
     "scripts/apps-script-entry.cjs"(exports, module) {
@@ -1702,7 +2042,8 @@ var MedaAutomation = (() => {
       var { checklistResponderUrl: checklistResponderUrl2 } = (init_checklist_form_url(), __toCommonJS(checklist_form_url_exports));
       var { syncCurrentPublications, reviewRegistrationDeadline, reviewMissingChecklists } = require_workforce();
       var { messageRef, buildZaloEventMessage, splitMessage, deliverMessage, deliverPending } = require_zalo();
-      var { DAU_CA_HEADERS: DAU_CA_HEADERS2, CUOI_CA_HEADERS: CUOI_CA_HEADERS2, PERFORMANCE_HEADERS: PERFORMANCE_HEADERS2, submissionToDauCaRow: submissionToDauCaRow2, submissionToCuoiCaRow: submissionToCuoiCaRow2, parseSheetId: parseSheetId2 } = (init_sheets_export(), __toCommonJS(sheets_export_exports));
+      var { DAU_CA_HEADERS: DAU_CA_HEADERS2, CUOI_CA_HEADERS: CUOI_CA_HEADERS2, PERFORMANCE_HEADERS: PERFORMANCE_HEADERS2, submissionToDauCaRow: submissionToDauCaRow2, submissionToCuoiCaRow: submissionToCuoiCaRow2, performanceToSheetRow: performanceToSheetRow2, parseSheetId: parseSheetId2 } = (init_sheets_export(), __toCommonJS(sheets_export_exports));
+      var { monthRange: monthRange2, performanceSummaryRows: performanceSummaryRows2 } = (init_workforce_report(), __toCommonJS(workforce_report_exports));
       var PROJECT = "lichlammeda";
       var TIME_ZONE = "Asia/Ho_Chi_Minh";
       var MINUTE = 6e4;
@@ -1716,6 +2057,17 @@ var MedaAutomation = (() => {
         runCount: "MEDA_WORKER_RUN_COUNT",
         lastDelivered: "MEDA_WORKER_LAST_DELIVERED"
       };
+      var SHEET_KEYS = {
+        sheetId: "MEDA_SHEET_ID",
+        autoSync: "MEDA_SHEET_AUTO_SYNC",
+        cursor: "MEDA_SHEET_CURSOR",
+        cursorSheetId: "MEDA_SHEET_CURSOR_ID",
+        lastSyncAt: "MEDA_SHEET_LAST_SYNC_AT",
+        lastSyncCount: "MEDA_SHEET_LAST_SYNC_COUNT",
+        lastError: "MEDA_SHEET_LAST_ERROR",
+        title: "MEDA_SHEET_TITLE"
+      };
+      var SHEET_TAB_NAMES = ["Checklist_DauCa", "Checklist_CuoiCa_KiemKe", "DanhGia_HieuSuat"];
       var FIELDS = {
         employee: ["EMPLOYEE_ITEM_ID", [
           "M\xE3 nh\xE2n vi\xEAn",
@@ -2239,6 +2591,11 @@ var MedaAutomation = (() => {
         await scheduledWork(null);
         console.log("\u0110\xE3 b\u1EADt worker n\u1EC1n 5 ph\xFAt (24/7) cho Zalo & m\u1EDF/\u0111\xF3ng \u0111\u01A1n t\u1EF1 \u0111\u1ED9ng.");
       }
+      function fitSheetRow(row, width) {
+        const out = Array.isArray(row) ? row.slice(0, width) : [];
+        while (out.length < width) out.push("");
+        return out.map((v) => v === void 0 || v === null ? "" : v);
+      }
       function ensureSheet(spreadsheet, name, headers) {
         let sheet = spreadsheet.getSheetByName(name);
         if (!sheet) {
@@ -2253,18 +2610,77 @@ var MedaAutomation = (() => {
         }
         return sheet;
       }
+      function ensureAllMedaSheets(spreadsheet, {
+        dauCaHeaders = DAU_CA_HEADERS2,
+        cuoiCaHeaders = CUOI_CA_HEADERS2,
+        performanceHeaders = PERFORMANCE_HEADERS2
+      } = {}) {
+        return {
+          dauCaSheet: ensureSheet(spreadsheet, "Checklist_DauCa", dauCaHeaders),
+          cuoiCaSheet: ensureSheet(spreadsheet, "Checklist_CuoiCa_KiemKe", cuoiCaHeaders),
+          perfSheet: ensureSheet(spreadsheet, "DanhGia_HieuSuat", performanceHeaders)
+        };
+      }
       function appendUniqueRows(sheet, headers, rows) {
-        if (!rows.length) return 0;
+        if (!Array.isArray(rows) || !rows.length) return 0;
         const lastRow = sheet.getLastRow();
         const existing = /* @__PURE__ */ new Set();
         if (lastRow > 1) {
           const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-          for (const [id] of ids) if (id) existing.add(String(id));
+          for (const [id] of ids) if (id != null && String(id) !== "") existing.add(String(id));
         }
-        const toInsert = rows.filter((r) => r[0] && !existing.has(String(r[0])));
+        const seenBatch = /* @__PURE__ */ new Set();
+        const toInsert = [];
+        for (const row of rows) {
+          const fitted = fitSheetRow(row, headers.length);
+          const key = String(fitted[0] || "");
+          if (!key || existing.has(key) || seenBatch.has(key)) continue;
+          seenBatch.add(key);
+          toInsert.push(fitted);
+        }
         if (!toInsert.length) return 0;
         sheet.getRange(lastRow + 1, 1, toInsert.length, headers.length).setValues(toInsert);
         return toInsert.length;
+      }
+      function upsertPerformanceRows(sheet, perfHeaders, month, perfRows) {
+        if (!Array.isArray(perfRows) || !perfRows.length) return 0;
+        const width = perfHeaders.length;
+        const lastRow = sheet.getLastRow();
+        const existing = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, width).getValues() : [];
+        const monthKey = String(month || "");
+        const otherMonths = monthKey ? existing.filter((r) => String(r[0]) !== monthKey).map((r) => fitSheetRow(r, width)) : [];
+        const fittedIncoming = perfRows.map((r) => fitSheetRow(r, width));
+        const merged = [...otherMonths, ...fittedIncoming];
+        if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, width).clearContent();
+        if (merged.length) sheet.getRange(2, 1, merged.length, width).setValues(merged);
+        return fittedIncoming.length;
+      }
+      function getAppsScriptAccountEmail() {
+        try {
+          return typeof Session !== "undefined" && Session?.getEffectiveUser ? Session.getEffectiveUser().getEmail() || "" : "";
+        } catch {
+          return "";
+        }
+      }
+      function openSpreadsheetOrError(sheetId) {
+        try {
+          return SpreadsheetApp.openById(sheetId);
+        } catch (err) {
+          const email = getAppsScriptAccountEmail();
+          const rawMsg = String(err?.message || err || "");
+          const hint = email ? ' H\xE3y m\u1EDF Google Sheet -> Chia s\u1EBB (Share) quy\u1EC1n Ng\u01B0\u1EDDi ch\u1EC9nh s\u1EEDa (Editor) cho "' + email + '".' : " H\xE3y ki\u1EC3m tra l\u1EA1i ID Google Sheet v\xE0 chia s\u1EBB quy\u1EC1n Ng\u01B0\u1EDDi ch\u1EC9nh s\u1EEDa (Editor) cho t\xE0i kho\u1EA3n Google \u0111\xE3 deploy Apps Script.";
+          throw new Error("Kh\xF4ng m\u1EDF \u0111\u01B0\u1EE3c Google Sheet (" + sheetId + ")." + hint + (rawMsg ? " [" + rawMsg + "]" : ""));
+        }
+      }
+      function getSheetStatus(props) {
+        return {
+          configured: Boolean(parseSheetId2(props.getProperty(SHEET_KEYS.sheetId) || "")),
+          autoSync: props.getProperty(SHEET_KEYS.autoSync) !== "false",
+          sheetTitle: props.getProperty(SHEET_KEYS.title) || "",
+          lastSyncedAt: Number(props.getProperty(SHEET_KEYS.lastSyncAt)) || null,
+          lastSyncedCount: Number(props.getProperty(SHEET_KEYS.lastSyncCount)) || 0,
+          lastError: props.getProperty(SHEET_KEYS.lastError) || ""
+        };
       }
       function uploadDataUrlPhotosToDrive(sub) {
         if (!Array.isArray(sub.photos) || !sub.photos.some((p2) => typeof p2.dataUrl === "string" && p2.dataUrl.startsWith("data:image/"))) {
@@ -2289,48 +2705,14 @@ var MedaAutomation = (() => {
         }
       }
       async function syncChecklistsToSheet(db, props, now = Date.now()) {
-        let sheetsOps = null;
-        try {
-          sheetsOps = (await db.doc("meda_operations/sheets").get()).data();
-        } catch {
-        }
-        const sheetId = parseSheetId2(props.getProperty("MEDA_SHEET_ID") || sheetsOps?.sheetId || "");
-        if (!sheetId) return { skipped: true };
-        const cursor = Number(props.getProperty("MEDA_SHEET_CURSOR")) || 0;
-        const snap = await db.collection("meda_checklist_submissions").where("submittedAt", ">", cursor).orderBy("submittedAt", "asc").limit(100).get();
-        if (snap.empty) return { synced: 0 };
-        const spreadsheet = SpreadsheetApp.openById(sheetId);
-        const dauCaSheet = ensureSheet(spreadsheet, "Checklist_DauCa", DAU_CA_HEADERS2);
-        const cuoiCaSheet = ensureSheet(spreadsheet, "Checklist_CuoiCa_KiemKe", CUOI_CA_HEADERS2);
-        const dauCaRows = [];
-        const cuoiCaRows = [];
-        let maxTs = cursor;
-        for (const docSnap of snap.docs) {
-          const raw = { ...docSnap.data(), id: docSnap.id };
-          maxTs = Math.max(maxTs, Number(raw.submittedAt) || 0);
-          const withDriveLinks = uploadDataUrlPhotosToDrive(raw);
-          if (withDriveLinks.reportType === "dau_ca") {
-            dauCaRows.push(submissionToDauCaRow2(withDriveLinks));
-          } else {
-            cuoiCaRows.push(submissionToCuoiCaRow2(withDriveLinks));
-          }
-        }
-        const added = appendUniqueRows(dauCaSheet, DAU_CA_HEADERS2, dauCaRows) + appendUniqueRows(cuoiCaSheet, CUOI_CA_HEADERS2, cuoiCaRows);
-        props.setProperty("MEDA_SHEET_CURSOR", String(maxTs));
-        try {
-          await db.runTransaction(async (tx) => {
-            const ref = db.doc("meda_operations/sheets");
-            const cur = (await tx.get(ref)).data() || {};
-            tx.set(ref, { ...cur, sheetId, lastSyncedAt: now, lastSyncedCount: added });
-          });
-        } catch {
-        }
-        return { synced: added };
+        const res = runSheetAutoSyncSync(props, { now, forceManual: false, syncPerformance: true });
+        if (!res.ok && res.error) throw new Error(res.error);
+        if (res.data?.skipped) return { skipped: true, reason: res.data.reason };
+        return { synced: res.data?.added || 0, sheetTitle: res.data?.sheetTitle || "" };
       }
       async function syncSheetNow() {
         const props = settings();
-        const db = firestore();
-        return syncChecklistsToSheet(db, props, Date.now());
+        return syncChecklistsToSheet(firestore(), props, Date.now());
       }
       async function testZalo() {
         const props = settings();
@@ -2445,7 +2827,8 @@ var MedaAutomation = (() => {
             hasBotToken,
             hasChatId: hasAdminChat || hasGroupChat,
             capturedChats: readCapturedWebhookChats(props).length,
-            worker: getWorkerStatus(props)
+            worker: getWorkerStatus(props),
+            sheets: getSheetStatus(props)
           },
           error: null
         });
@@ -2572,28 +2955,33 @@ var MedaAutomation = (() => {
         });
       }
       function handleSyncSheetAction(props, body) {
-        const sheetId = parseSheetId2(body.sheetId || props.getProperty("MEDA_SHEET_ID") || "");
-        if (!sheetId) return jsonResponse({ ok: false, status: 400, data: null, error: "Thi\u1EBFu MEDA_SHEET_ID h\u1EE3p l\u1EC7." });
-        const spreadsheet = SpreadsheetApp.openById(sheetId);
-        let added = 0;
-        if (Array.isArray(body.dauCaRows) && body.dauCaRows.length) {
-          const s1 = ensureSheet(spreadsheet, "Checklist_DauCa", body.dauCaHeaders || DAU_CA_HEADERS2);
-          added += appendUniqueRows(s1, body.dauCaHeaders || DAU_CA_HEADERS2, body.dauCaRows);
-        }
-        if (Array.isArray(body.cuoiCaRows) && body.cuoiCaRows.length) {
-          const s2 = ensureSheet(spreadsheet, "Checklist_CuoiCa_KiemKe", body.cuoiCaHeaders || CUOI_CA_HEADERS2);
-          added += appendUniqueRows(s2, body.cuoiCaHeaders || CUOI_CA_HEADERS2, body.cuoiCaRows);
-        }
-        if (Array.isArray(body.performanceRows) && body.performanceRows.length) {
-          const perfHeaders = body.performanceHeaders || PERFORMANCE_HEADERS2;
-          const s3 = ensureSheet(spreadsheet, "DanhGia_HieuSuat", perfHeaders);
-          const existing = s3.getLastRow() > 1 ? s3.getRange(2, 1, s3.getLastRow() - 1, perfHeaders.length).getValues() : [];
-          const otherMonths = existing.filter((r) => String(r[0]) !== String(body.month || ""));
-          const merged = [...otherMonths, ...body.performanceRows];
-          if (s3.getLastRow() > 1) s3.getRange(2, 1, s3.getLastRow() - 1, perfHeaders.length).clearContent();
-          if (merged.length) s3.getRange(2, 1, merged.length, perfHeaders.length).setValues(merged);
-        }
-        return jsonResponse({ ok: true, status: 200, data: { added }, added, error: null });
+        return jsonResponse(runSheetAutoSyncSync(props, {
+          now: Date.now(),
+          sheetIdOverride: body.sheetId || "",
+          forceFullBackfill: Boolean(body.forceFullBackfill),
+          forceManual: true,
+          month: typeof body.month === "string" ? body.month.trim() : "",
+          syncPerformance: true,
+          clientDauCaRows: body.dauCaRows,
+          clientCuoiCaRows: body.cuoiCaRows,
+          clientPerformanceRows: body.performanceRows,
+          dauCaHeaders: body.dauCaHeaders || DAU_CA_HEADERS2,
+          cuoiCaHeaders: body.cuoiCaHeaders || CUOI_CA_HEADERS2,
+          performanceHeaders: body.performanceHeaders || PERFORMANCE_HEADERS2,
+          autoSyncOverride: typeof body.autoSync === "boolean" ? body.autoSync : void 0,
+          pullFromFirestore: body.pullFromFirestore !== false
+        }));
+      }
+      function handleSyncSheetAutoAction(props, body, { allowForce = false } = {}) {
+        const month = typeof body.month === "string" && /^\d{4}-\d{2}$/.test(body.month.trim()) ? body.month.trim() : "";
+        return jsonResponse(runSheetAutoSyncSync(props, {
+          now: Date.now(),
+          forceFullBackfill: Boolean(allowForce && body.forceFullBackfill),
+          forceManual: Boolean(allowForce && body.forceManual),
+          month,
+          syncPerformance: true,
+          pullFromFirestore: true
+        }));
       }
       function handleSendMessageAction(props, body) {
         const token = normalizeBotToken(body.botToken) || normalizeBotToken(props.getProperty("ZALO_BOT_TOKEN"));
@@ -2700,18 +3088,33 @@ var MedaAutomation = (() => {
         const parsed = safeJsonParse(res.getContentText() || "") || {};
         return { status, body: parsed };
       }
-      function fsGetQueueDocSync(docId) {
-        const res = fsSyncRequest("/meda_zalo_queue/" + encodeURIComponent(docId), { method: "get" });
+      var fsEncodeValue = (value) => encodeFields({ v: value }).v;
+      function fsGetDocSync(docPath) {
+        const clean = String(docPath || "").replace(/^\/+/, "");
+        const res = fsSyncRequest("/" + clean, { method: "get" });
         if (res.status === 404) return null;
-        if (res.status < 200 || res.status >= 300 || !res.body?.fields) {
-          throw new Error("Firestore GET h\xE0ng \u0111\u1EE3i l\u1ED7i (HTTP " + res.status + ").");
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error("Firestore GET " + clean + " l\u1ED7i (HTTP " + res.status + ").");
         }
-        return { id: docId, data: decodeFields(res.body.fields) };
+        return res.body?.fields ? decodeFields(res.body.fields) : {};
       }
-      function fsRunQueueQuerySync(structuredQuery) {
+      function fsPatchDocSync(docPath, fields) {
+        const clean = String(docPath || "").replace(/^\/+/, "");
+        const keys = Object.keys(fields || {});
+        if (!keys.length) return;
+        const mask = keys.map((k) => "updateMask.fieldPaths=" + encodeURIComponent(k)).join("&");
+        const res = fsSyncRequest("/" + clean + "?" + mask, {
+          method: "patch",
+          body: { fields: encodeFields(fields) }
+        });
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error("Firestore PATCH " + clean + " l\u1ED7i (HTTP " + res.status + ").");
+        }
+      }
+      function fsRunQuerySync(structuredQuery) {
         const res = fsSyncRequest(":runQuery", { method: "post", body: { structuredQuery } });
         if (res.status < 200 || res.status >= 300) {
-          throw new Error("Firestore runQuery h\xE0ng \u0111\u1EE3i l\u1ED7i (HTTP " + res.status + ").");
+          throw new Error("Firestore runQuery l\u1ED7i (HTTP " + res.status + ").");
         }
         const rows = Array.isArray(res.body) ? res.body : [];
         return rows.filter((row) => row?.document?.fields && row?.document?.name).map((row) => ({
@@ -2719,15 +3122,269 @@ var MedaAutomation = (() => {
           data: decodeFields(row.document.fields)
         }));
       }
+      function fsGetQueueDocSync(docId) {
+        const data = fsGetDocSync("meda_zalo_queue/" + encodeURIComponent(docId));
+        return data ? { id: docId, data } : null;
+      }
+      function fsRunQueueQuerySync(structuredQuery) {
+        return fsRunQuerySync(structuredQuery);
+      }
       function fsPatchQueueDocSync(docId, fields) {
-        const keys = Object.keys(fields);
-        const mask = keys.map((k) => "updateMask.fieldPaths=" + encodeURIComponent(k)).join("&");
-        const res = fsSyncRequest("/meda_zalo_queue/" + encodeURIComponent(docId) + "?" + mask, {
-          method: "patch",
-          body: { fields: encodeFields(fields) }
+        return fsPatchDocSync("meda_zalo_queue/" + encodeURIComponent(docId), fields);
+      }
+      function computePerformanceSheetRowsSync(targetMonth, now) {
+        const range = monthRange2(targetMonth);
+        if (!range) return [];
+        const staffDocs = fsRunQuerySync({ from: [{ collectionId: "meda_staff" }], limit: 200 });
+        const staff = staffDocs.map((d) => ({ ...d.data, code: d.id }));
+        const checklistDocs = fsRunQuerySync({
+          from: [{ collectionId: "meda_checklist_weeks" }],
+          where: {
+            compositeFilter: {
+              op: "AND",
+              filters: [
+                { fieldFilter: { field: { fieldPath: "week" }, op: "GREATER_THAN_OR_EQUAL", value: fsEncodeValue(range.firstWeek) } },
+                { fieldFilter: { field: { fieldPath: "week" }, op: "LESS_THAN", value: fsEncodeValue(range.nextMonth) } }
+              ]
+            }
+          },
+          limit: 20
         });
-        if (res.status < 200 || res.status >= 300) {
-          throw new Error("Firestore PATCH h\xE0ng \u0111\u1EE3i l\u1ED7i (HTTP " + res.status + ").");
+        const regDocs = fsRunQuerySync({
+          from: [{ collectionId: "meda_registration_weeks" }],
+          where: {
+            compositeFilter: {
+              op: "AND",
+              filters: [
+                { fieldFilter: { field: { fieldPath: "week" }, op: "GREATER_THAN_OR_EQUAL", value: fsEncodeValue(range.firstDay) } },
+                { fieldFilter: { field: { fieldPath: "week" }, op: "LESS_THAN", value: fsEncodeValue(range.nextMonth) } }
+              ]
+            }
+          },
+          limit: 20
+        });
+        const firstDayMs = Date.parse(range.firstDay + "T00:00:00+07:00");
+        const nextMonthMs = Date.parse(range.nextMonth + "T00:00:00+07:00");
+        const subDocs = fsRunQuerySync({
+          from: [{ collectionId: "meda_checklist_submissions" }],
+          where: {
+            compositeFilter: {
+              op: "AND",
+              filters: [
+                { fieldFilter: { field: { fieldPath: "submittedAt" }, op: "GREATER_THAN_OR_EQUAL", value: fsEncodeValue(firstDayMs) } },
+                { fieldFilter: { field: { fieldPath: "submittedAt" }, op: "LESS_THAN", value: fsEncodeValue(nextMonthMs) } }
+              ]
+            }
+          },
+          orderBy: [{ field: { fieldPath: "submittedAt" }, direction: "DESCENDING" }],
+          limit: 400
+        });
+        let connDoc = null;
+        try {
+          connDoc = fsGetDocSync("meda_operations/checklist");
+        } catch {
+        }
+        const rawStart = connDoc?.matchingSince ?? connDoc?.activatedAt;
+        const checklistStart = connDoc?.matchingEnabled === false ? null : typeof rawStart === "number" && Number.isFinite(rawStart) ? Number(rawStart) : null;
+        const summary = performanceSummaryRows2(
+          staff,
+          {
+            checklists: checklistDocs.map((d) => d.data),
+            registrations: regDocs.map((d) => d.data),
+            submissions: subDocs.map((d) => ({ ...d.data, id: d.id }))
+          },
+          range,
+          checklistStart,
+          now
+        );
+        return summary.map((r) => performanceToSheetRow2(targetMonth, r));
+      }
+      function _syncSpreadsheetUnlocked(props, opts = {}) {
+        const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+        let sheetsOps = null;
+        try {
+          sheetsOps = fsGetDocSync("meda_operations/sheets");
+        } catch {
+        }
+        let autoSync = props.getProperty(SHEET_KEYS.autoSync) !== "false";
+        if (typeof sheetsOps?.autoSync === "boolean") autoSync = sheetsOps.autoSync;
+        if (typeof opts.autoSyncOverride === "boolean") autoSync = opts.autoSyncOverride;
+        if (!opts.forceManual && !autoSync) {
+          props.setProperty(SHEET_KEYS.autoSync, "false");
+          return {
+            ok: true,
+            status: 200,
+            data: { skipped: true, reason: "autoSync-disabled", autoSync: false },
+            added: 0,
+            error: null
+          };
+        }
+        const sheetId = parseSheetId2(
+          opts.sheetIdOverride || sheetsOps?.sheetId || props.getProperty(SHEET_KEYS.sheetId) || ""
+        );
+        if (!sheetId) {
+          if (opts.forceManual) {
+            return { ok: false, status: 400, data: null, error: "Thi\u1EBFu MEDA_SHEET_ID h\u1EE3p l\u1EC7." };
+          }
+          return { ok: true, status: 200, data: { skipped: true, reason: "no-sheet-id" }, added: 0, error: null };
+        }
+        props.setProperty(SHEET_KEYS.sheetId, sheetId);
+        props.setProperty(SHEET_KEYS.autoSync, String(autoSync));
+        let spreadsheet;
+        try {
+          spreadsheet = openSpreadsheetOrError(sheetId);
+        } catch (err) {
+          const errMsg = String(err?.message || err || "Kh\xF4ng m\u1EDF \u0111\u01B0\u1EE3c Google Sheet.").slice(0, 300);
+          props.setProperty(SHEET_KEYS.lastError, errMsg);
+          try {
+            fsPatchDocSync("meda_operations/sheets", { sheetId, autoSync, lastSyncError: errMsg, updatedAt: now });
+          } catch {
+          }
+          return { ok: false, status: 400, data: null, error: errMsg };
+        }
+        const dauCaHeaders = opts.dauCaHeaders || DAU_CA_HEADERS2;
+        const cuoiCaHeaders = opts.cuoiCaHeaders || CUOI_CA_HEADERS2;
+        const performanceHeaders = opts.performanceHeaders || PERFORMANCE_HEADERS2;
+        const { dauCaSheet, cuoiCaSheet, perfSheet } = ensureAllMedaSheets(spreadsheet, {
+          dauCaHeaders,
+          cuoiCaHeaders,
+          performanceHeaders
+        });
+        let dauCaAdded = 0;
+        let cuoiCaAdded = 0;
+        let perfCount = 0;
+        const prevCursorSheetId = props.getProperty(SHEET_KEYS.cursorSheetId) || "";
+        let cursor = opts.forceFullBackfill || prevCursorSheetId !== sheetId ? 0 : Number(props.getProperty(SHEET_KEYS.cursor)) || 0;
+        props.setProperty(SHEET_KEYS.cursorSheetId, sheetId);
+        if (opts.pullFromFirestore !== false) {
+          const BATCH_LIMIT = 150;
+          for (let page = 0; page < 4; page++) {
+            const queryCursor = cursor;
+            const structuredQuery = {
+              from: [{ collectionId: "meda_checklist_submissions" }],
+              orderBy: [{ field: { fieldPath: "submittedAt" }, direction: "ASCENDING" }],
+              limit: BATCH_LIMIT
+            };
+            if (queryCursor > 0) {
+              structuredQuery.where = {
+                fieldFilter: {
+                  field: { fieldPath: "submittedAt" },
+                  op: "GREATER_THAN",
+                  value: fsEncodeValue(queryCursor)
+                }
+              };
+            }
+            const batchDocs = fsRunQuerySync(structuredQuery);
+            if (!batchDocs.length) break;
+            const fsDauRows = [];
+            const fsCuoiRows = [];
+            let maxTs = queryCursor;
+            for (const docItem of batchDocs) {
+              const raw = { ...docItem.data, id: docItem.id };
+              maxTs = Math.max(maxTs, Number(raw.submittedAt) || 0);
+              const withDriveLinks = uploadDataUrlPhotosToDrive(raw);
+              if (withDriveLinks.reportType === "dau_ca") {
+                fsDauRows.push(submissionToDauCaRow2(withDriveLinks));
+              } else {
+                fsCuoiRows.push(submissionToCuoiCaRow2(withDriveLinks));
+              }
+            }
+            dauCaAdded += appendUniqueRows(dauCaSheet, dauCaHeaders, fsDauRows);
+            cuoiCaAdded += appendUniqueRows(cuoiCaSheet, cuoiCaHeaders, fsCuoiRows);
+            cursor = maxTs;
+            props.setProperty(SHEET_KEYS.cursor, String(maxTs));
+            if (batchDocs.length < BATCH_LIMIT || maxTs <= queryCursor) break;
+          }
+        }
+        if (Array.isArray(opts.clientDauCaRows) && opts.clientDauCaRows.length) {
+          dauCaAdded += appendUniqueRows(dauCaSheet, dauCaHeaders, opts.clientDauCaRows);
+        }
+        if (Array.isArray(opts.clientCuoiCaRows) && opts.clientCuoiCaRows.length) {
+          cuoiCaAdded += appendUniqueRows(cuoiCaSheet, cuoiCaHeaders, opts.clientCuoiCaRows);
+        }
+        const targetMonth = String(opts.month || "").trim() || new Intl.DateTimeFormat("sv-SE", { timeZone: TIME_ZONE }).format(new Date(now)).slice(0, 7);
+        if (Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
+          perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, opts.clientPerformanceRows);
+        } else if (opts.syncPerformance !== false) {
+          try {
+            const perfRows = computePerformanceSheetRowsSync(targetMonth, now);
+            if (perfRows.length) {
+              perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, perfRows);
+            }
+          } catch (perfErr) {
+            console.warn("Sheet perf sync:", perfErr?.message || perfErr);
+          }
+        }
+        const added = dauCaAdded + cuoiCaAdded;
+        const sheetTitle = typeof spreadsheet.getName === "function" ? String(spreadsheet.getName() || "") : "";
+        const hasPrevSync = Boolean(sheetsOps?.lastSyncedAt);
+        const persistCount = added > 0 || opts.forceManual ? added : Number(sheetsOps?.lastSyncedCount) || 0;
+        props.setProperties({
+          [SHEET_KEYS.sheetId]: sheetId,
+          [SHEET_KEYS.autoSync]: String(autoSync),
+          [SHEET_KEYS.lastSyncAt]: String(now),
+          [SHEET_KEYS.lastSyncCount]: String(persistCount),
+          [SHEET_KEYS.lastError]: "",
+          [SHEET_KEYS.title]: sheetTitle
+        });
+        if (opts.forceManual || added > 0 || perfCount > 0 || Boolean(sheetsOps?.lastSyncError) || sheetTitle !== (sheetsOps?.sheetTitle || "") || typeof opts.autoSyncOverride === "boolean" || !hasPrevSync) {
+          try {
+            fsPatchDocSync("meda_operations/sheets", {
+              sheetId,
+              autoSync,
+              sheetTitle,
+              lastSyncedAt: now,
+              lastSyncedCount: persistCount,
+              lastSyncError: ""
+            });
+          } catch {
+          }
+        }
+        if (autoSync) {
+          try {
+            ensureScheduledTrigger(props, { scheduleImmediate: false });
+          } catch {
+          }
+        }
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            added,
+            dauCaAdded,
+            cuoiCaAdded,
+            perfCount,
+            sheetTitle,
+            autoSync,
+            tabNames: SHEET_TAB_NAMES,
+            syncedAt: now
+          },
+          added,
+          error: null
+        };
+      }
+      function runSheetAutoSyncSync(props, opts = {}) {
+        const lock = LockService.getScriptLock();
+        if (!lock.tryLock(1e4)) {
+          return {
+            ok: false,
+            status: 429,
+            data: null,
+            error: "Google Sheet \u0111ang \u0111\u01B0\u1EE3c \u0111\u1ED3ng b\u1ED9 b\u1EDFi l\u01B0\u1EE3t kh\xE1c, th\u1EED l\u1EA1i sau v\xE0i gi\xE2y."
+          };
+        }
+        try {
+          return _syncSpreadsheetUnlocked(props, opts);
+        } catch (error) {
+          const errMsg = String(error?.message || error || "L\u1ED7i \u0111\u1ED3ng b\u1ED9 Google Sheet.").slice(0, 300);
+          try {
+            props.setProperty(SHEET_KEYS.lastError, errMsg);
+            fsPatchDocSync("meda_operations/sheets", { lastSyncError: errMsg, updatedAt: Date.now() });
+          } catch {
+          }
+          return { ok: false, status: 500, data: null, error: errMsg };
+        } finally {
+          lock.releaseLock();
         }
       }
       function resolvePropRecipients(props, target = "admin") {
@@ -2929,6 +3586,10 @@ var MedaAutomation = (() => {
           if (body.action === "flushQueue") {
             const allowForce = !expectedSecret || body.secret === expectedSecret;
             return handleFlushQueueAction(props, body, { allowForce });
+          }
+          if (body.action === "syncSheetAuto") {
+            const allowForce = !expectedSecret || body.secret === expectedSecret;
+            return handleSyncSheetAutoAction(props, body, { allowForce });
           }
           if (expectedSecret && body.secret !== expectedSecret) {
             return jsonResponse({ ok: false, status: 403, data: null, error: "Sai webhook secret (MEDA_WEBHOOK_SECRET)." });
