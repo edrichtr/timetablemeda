@@ -533,6 +533,7 @@ try {
   await checkOperations(manager);
   await checkPlannedWindow();
   await manager.context().close();
+  await checkOfflineOutboxSync();
   assert.deepEqual(issues, [], 'Unexpected browser errors');
   console.log('PASS automated Saturday rollover, manual next-week advance, archive collision safety & zero browser errors');
 } finally {
@@ -708,4 +709,54 @@ async function checkPlannedWindow() {
   await config.update({ nextCycle: { ...nextCycle, opensAtMs: now - 1, deadlineMs: now - 1 } });
   await denied(updateDoc(plannedRef, { slots: { '1T1': true }, updatedAt: serverTimestamp() }));
   console.log('PASS Firestore opens and closes the preplanned week using server time before archival.');
+}
+
+async function checkOfflineOutboxSync() {
+  const offlineCtx = await browser.newContext({ timezoneId: 'Asia/Ho_Chi_Minh' });
+  const page = await offlineCtx.newPage();
+  const offlinePageErrors = [];
+  page.on('pageerror', err => offlinePageErrors.push(err.message));
+  try {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(site + '/?emulators=1');
+    await page.getByText(/Đơn đăng ký ca tuần/).waitFor();
+    await navEmp(page, 'Checklist').click();
+    await page.getByRole('button', { name: /Báo cáo ĐẦU CA/ }).waitFor();
+
+    await offlineCtx.setOffline(true);
+    await page.waitForFunction(() => navigator.onLine === false);
+    await page.getByText('Ngoại tuyến').waitFor();
+
+    await page.getByRole('button', { name: /Báo cáo ĐẦU CA/ }).click();
+    const drawer = page.locator('[role="dialog"]');
+    await drawer.waitFor();
+    await drawer.locator('#v3-cl-name').fill('NV Ngoại Tuyến');
+    await drawer.locator('#v3-cl-code').fill('NV99');
+    await drawer.getByRole('button', { name: 'Đạt nhanh tất cả' }).click();
+    const notes = drawer.getByPlaceholder('Ghi chú ảnh (tuỳ chọn hoặc thay thế khi camera lỗi)…');
+    for (let i = 0; i < 3; i++) await notes.nth(i).fill('Ngoại tuyến ' + (i + 1));
+    await drawer.getByRole('button', { name: 'Nộp Checklist Đầu ca' }).click();
+    await drawer.waitFor({ state: 'hidden' });
+
+    await page.getByText(/Ngoại tuyến · 1 phiếu chờ/).waitFor();
+    await navEmp(page, 'Lịch sử').click();
+    await page.getByText('Chờ đồng bộ mạng', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Đồng bộ ngay' }).first().waitFor();
+    assert.equal((await db.collection('meda_checklist_submissions').where('matchedCode', '==', 'NV99').get()).size, 0);
+
+    await offlineCtx.setOffline(false);
+    await page.waitForFunction(() => navigator.onLine === true);
+    await page.getByText('Chờ đồng bộ mạng', { exact: true }).waitFor({ state: 'hidden', timeout: 25000 });
+    await page.getByText('Đã đồng bộ', { exact: true }).first().waitFor({ timeout: 25000 });
+    const syncedSnap = await db.collection('meda_checklist_submissions').where('matchedCode', '==', 'NV99').get();
+    assert.equal(syncedSnap.size, 1);
+    assert.equal(syncedSnap.docs[0].get('employee'), 'NV Ngoại Tuyến');
+    assert.equal(syncedSnap.docs[0].get('source'), 'web');
+    for (const d of syncedSnap.docs) await d.ref.delete();
+
+    assert.deepEqual(offlinePageErrors, [], 'Unexpected page errors during offline-to-online sync');
+    console.log('PASS offline Dexie outbox queue -> reconnect auto-sync to Firestore Emulator');
+  } finally {
+    await offlineCtx.close();
+  }
 }

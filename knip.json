@@ -1,16 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignore": [
-    "_next/**",
-    "admin/**",
-    "404/**",
-    ".tools/**",
-    "graphify-out/**",
-    "v3/out/**",
-    "v3/.next/**",
-    "js/vendor/**",
-    "sw.js",
-    "workbox-*.js"
+    "v3/.next/**"
   ],
   "workspaces": {
     ".": {
@@ -19,7 +10,6 @@
         "functions/index.js",
         "scripts/*.mjs",
         "tests/*.test.js",
-        "tests/integration.mjs",
         "packages/core/index.mjs"
       ],
       "project": [
@@ -32,8 +22,7 @@
     },
     "v3": {
       "entry": [
-        "src/app/**/*.{ts,tsx}",
-        "next.config.ts"
+        "src/app/**/*.{ts,tsx}"
       ],
       "project": [
         "src/**/*.{ts,tsx}"
