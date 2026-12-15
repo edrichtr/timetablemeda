@@ -63,7 +63,7 @@ import {
   buildDailyShiftRoster,
   findMatchingEvaluation,
 } from '../js/leader-evaluation.js';
-import { monthRange, performanceSummaryRows } from '../js/workforce-report.js';
+import { monthRange, performanceSummaryRows, dailyPerformanceRows } from '../js/workforce-report.js';
 import {
   INITIAL_ZALO_VERIFY_HASH,
   deriveVaultDocId,
@@ -321,6 +321,7 @@ test('Google Sheet row formatters, CSV builder, and performance scoring work tog
 
   const perfRow = performanceToSheetRow(month, an);
   assert.equal(perfRow.length, PERFORMANCE_HEADERS.length);
+  assert.equal(perfRow[1], 'TỔNG THÁNG 2027-01');
   const csv = toCsvContent(PERFORMANCE_HEADERS, [perfRow]);
   assert.ok(csv.startsWith('\uFEFF'));
   assert.match(csv, /Minh An/);
@@ -1084,7 +1085,7 @@ test('Google Sheet auto-sync rejects HTML responses, fixes Firestore ">" operato
     const book1 = books.get('1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET1');
     assert.equal(book1.getSheetByName('Checklist_DauCa').getLastRow(), 2);
     assert.equal(book1.getSheetByName('Checklist_CuoiCa_KiemKe').getLastRow(), 2);
-    assert.equal(book1.getSheetByName('DanhGia_HieuSuat').getLastRow(), 2);
+    assert.equal(book1.getSheetByName('DanhGia_HieuSuat').getLastRow(), 3);
     assert.equal(book1.getSheetByName('DanhGia_Leader').getLastRow(), 1);
     assert.equal(propMap.get('MEDA_SHEET_CURSOR'), '200');
 
@@ -1403,4 +1404,162 @@ test('buildDailyShiftRoster auto-loads today staff shifts from published schedul
   );
   assert.equal(matched?.id, 'e1');
   assert.equal(findMatchingEvaluation([], rSched.items[0]), null);
+});
+
+test('dailyPerformanceRows + Apps Script upsertPerformanceRows cleans legacy Date-coerced duplicates and stays idempotent', () => {
+  const month = '2026-12';
+  const range = monthRange(month);
+  const staff = [
+    { code: 'NV01', name: 'Nguyên', active: true },
+    { code: 'NV02', name: 'Văn', active: true },
+  ];
+  const submissions = [
+    { id: 's1', reportType: 'dau_ca', employee: 'Văn', matchedCode: 'NV02', date: '2026-12-14', shift: 'C', submittedAt: 1000, status: 'on-time', assessment: { completed: 8, incomplete: 0 } },
+    { id: 's2', reportType: 'cuoi_ca', employee: 'Văn', matchedCode: 'NV02', date: '2026-12-15', shift: 'T1', submittedAt: 2000, status: 'on-time', seedingCount: 2, assessment: { completed: 7, incomplete: 0 } },
+  ];
+
+  const daily = dailyPerformanceRows(staff, { checklists: [], registrations: [], submissions }, range, null);
+  const monthly = performanceSummaryRows(staff, { checklists: [], registrations: [], submissions }, range, null);
+  assert.equal(daily.length, 2);
+  assert.equal(daily[0].date, '2026-12-14');
+  assert.equal(daily[1].date, '2026-12-15');
+  assert.equal(daily[1].seedingCount, 2);
+  const vanMonth = monthly.find(r => r.code === 'NV02');
+  assert.equal(vanMonth.onTime, 2);
+  assert.equal(vanMonth.completed, 15);
+  assert.equal(vanMonth.seedingCount, 2);
+
+  // Mock Google Sheet pre-seeded with legacy 15-col headers + 8 duplicated Date(2026-12-01) rows + 1 prior month Date row
+  const require = createRequire(import.meta.url);
+  const gasEntry = require('../scripts/apps-script-entry.cjs');
+  const { encodeFields } = firestoreRest;
+  const legacyHeaders15 = PERFORMANCE_HEADERS.filter((_, i) => i !== 1);
+  const decDate = new Date('2026-12-01T00:00:00+07:00');
+  const novDate = new Date('2026-11-01T00:00:00+07:00');
+
+  const perfGrid = [
+    legacyHeaders15,
+    [novDate, 'NV02', 'Văn', 5, 5, 0, 0, 5, 0, 40, 0, '100%', 0, 100, 'Xuất sắc'],
+    [decDate, 'NV01', 'Nguyên', 0, 0, 0, 0, 0, 0, 0, 0, '—', 0, '—', 'Chưa có dữ liệu'],
+    [decDate, 'NV02', 'Văn', 2, 1, 0, 0, 1, 0, 15, 0, '100%', 0, 100, 'Xuất sắc'],
+    [decDate, 'NV01', 'Nguyên', 0, 0, 0, 0, 0, 0, 0, 0, '—', 0, '—', 'Chưa có dữ liệu'],
+    [decDate, 'NV02', 'Văn', 2, 1, 0, 0, 1, 0, 15, 0, '100%', 0, 100, 'Xuất sắc'],
+    [decDate, 'NV01', 'Nguyên', 0, 0, 0, 0, 0, 0, 0, 0, '—', 0, '—', 'Chưa có dữ liệu'],
+    [decDate, 'NV02', 'Văn', 2, 1, 0, 0, 1, 0, 15, 0, '100%', 0, 100, 'Xuất sắc'],
+  ];
+
+  const numberFormatsApplied = [];
+  const makeGridTab = initialGrid => ({
+    _grid: initialGrid,
+    appendRow: r => initialGrid.push([...r]),
+    setFrozenRows() {},
+    getLastRow: () => initialGrid.length,
+    getLastColumn: () => initialGrid.reduce((m, r) => Math.max(m, r.length), 0),
+    getRange: (row, col, numRows, numCols) => ({
+      setFontWeight() {},
+      setFontWeights() {},
+      setBackground() {},
+      setBackgrounds() {},
+      setNumberFormat: fmt => numberFormatsApplied.push({ row, col, numRows, numCols, fmt }),
+      clearContent: () => initialGrid.splice(row - 1, numRows),
+      getValues: () => initialGrid.slice(row - 1, row - 1 + numRows).map(r => Array.from({ length: numCols }, (_, i) => r[col - 1 + i] ?? '')),
+      setValues: vals => {
+        for (let r = 0; r < vals.length; r++) {
+          while (initialGrid.length < row - 1 + r + 1) initialGrid.push([]);
+          for (let c = 0; c < vals[r].length; c++) initialGrid[row - 1 + r][col - 1 + c] = vals[r][c];
+        }
+      },
+    }),
+  });
+
+  const tabs = new Map([['DanhGia_HieuSuat', makeGridTab(perfGrid)]]);
+  const book = {
+    getName: () => 'Chấm nhân sự MÊ Đá',
+    getSheetByName: n => tabs.get(n) || null,
+    insertSheet: n => {
+      const t = makeGridTab([]);
+      tabs.set(n, t);
+      return t;
+    },
+  };
+  const fsDocs = new Map([
+    ['meda_operations/sheets', { sheetId: 'CLEAN_DEDUP_SHEET_123456', autoSync: true }],
+    ['meda_staff/NV01', staff[0]],
+    ['meda_staff/NV02', staff[1]],
+    ['meda_checklist_submissions/s1', submissions[0]],
+    ['meda_checklist_submissions/s2', submissions[1]],
+  ]);
+  const propMap = new Map();
+
+  const saved = {
+    PropertiesService: globalThis.PropertiesService,
+    LockService: globalThis.LockService,
+    SpreadsheetApp: globalThis.SpreadsheetApp,
+    UrlFetchApp: globalThis.UrlFetchApp,
+    ContentService: globalThis.ContentService,
+    ScriptApp: globalThis.ScriptApp,
+  };
+  globalThis.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: k => (propMap.has(k) ? propMap.get(k) : null),
+      setProperty: (k, v) => propMap.set(k, String(v)),
+      setProperties: obj => { for (const [k, v] of Object.entries(obj)) propMap.set(k, String(v)); },
+      deleteProperty: k => propMap.delete(k),
+    }),
+  };
+  globalThis.LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) };
+  globalThis.SpreadsheetApp = { openById: () => book };
+  globalThis.ScriptApp = { getOAuthToken: () => 'tok', getProjectTriggers: () => [{ getHandlerFunction: () => 'medaScheduledWork' }] };
+  globalThis.ContentService = { MimeType: { JSON: 'application/json' }, createTextOutput: t => ({ getContentText: () => t, setMimeType() { return this; } }) };
+  globalThis.UrlFetchApp = {
+    fetch(url, opts) {
+      const m = String(opts?.method || 'get').toLowerCase();
+      if (url.includes(':runQuery')) {
+        const col = JSON.parse(opts.payload).structuredQuery.from[0].collectionId;
+        const rows = [];
+        for (const [p, d] of fsDocs.entries()) {
+          if (p.startsWith(col + '/')) {
+            rows.push({ document: { name: 'projects/lichlammeda/databases/(default)/documents/' + p, fields: encodeFields(d) } });
+          }
+        }
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify(rows) };
+      }
+      const dm = url.match(/\/documents\/([^?]+)/);
+      if (dm) {
+        const dp = decodeURIComponent(dm[1]);
+        if (m === 'get') {
+          if (!fsDocs.has(dp)) return { getResponseCode: () => 404, getContentText: () => '{}' };
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ fields: encodeFields(fsDocs.get(dp)) }) };
+        }
+        if (m === 'patch') {
+          fsDocs.set(dp, { ...(fsDocs.get(dp) || {}), ...firestoreRest.decodeFields(JSON.parse(opts.payload).fields || {}) });
+          return { getResponseCode: () => 200, getContentText: () => '{}' };
+        }
+      }
+      return { getResponseCode: () => 404, getContentText: () => '{}' };
+    },
+  };
+
+  try {
+    // Run 3 times consecutively — 2026-12 duplicates vanish, 2026-11 preserved/upgraded, zero new duplicates!
+    for (let run = 0; run < 3; run++) {
+      const res = JSON.parse(gasEntry.handleWebhook({ postData: { contents: JSON.stringify({ action: 'syncSheetAuto', month: '2026-12' }) } }).getContentText());
+      assert.equal(res.ok, true);
+    }
+    const finalGrid = tabs.get('DanhGia_HieuSuat')._grid;
+    // 1 header + 1 migrated 2026-11 row + 2 daily 2026-12 rows + 2 monthly total 2026-12 rows = 6 rows total
+    assert.equal(finalGrid.length, 6);
+    assert.equal(finalGrid[0].length, 16);
+    assert.equal(finalGrid[0][1], 'Ngày / Tổng hợp');
+    assert.equal(finalGrid[1][0], '2026-11');
+    assert.equal(finalGrid[1][1], 'TỔNG THÁNG 2026-11');
+    assert.equal(finalGrid[2][1], '2026-12-14');
+    assert.equal(finalGrid[3][1], '2026-12-15');
+    assert.equal(finalGrid[4][1], 'TỔNG THÁNG 2026-12');
+    assert.equal(finalGrid[5][1], 'TỔNG THÁNG 2026-12');
+    assert.equal(numberFormatsApplied.at(-1).fmt, '@');
+    assert.equal(numberFormatsApplied.at(-1).numCols, 2);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
 });

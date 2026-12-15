@@ -58,6 +58,14 @@ export function gradeForScore(score) {
 }
 
 export function performanceSummaryRows(staff, data, range, checklistStart, now = Date.now()) {
+  return collectPerformanceRows(staff, data, range, checklistStart, now, false);
+}
+
+export function dailyPerformanceRows(staff, data, range, checklistStart, now = Date.now()) {
+  return collectPerformanceRows(staff, data, range, checklistStart, now, true);
+}
+
+function collectPerformanceRows(staff, data, range, checklistStart, now = Date.now(), perDay = false) {
   const names = new Map(staff.map(person => [person.code, person.name]));
   const byName = new Map();
   for (const person of staff) {
@@ -66,10 +74,12 @@ export function performanceSummaryRows(staff, data, range, checklistStart, now =
     byName.get(k).push(person);
   }
   const rows = new Map();
-  function employee(code, name) {
+  function employee(code, name, date = '') {
     const safeCode = code || ('NAME:' + nameKey(name));
-    if (!rows.has(safeCode)) {
-      rows.set(safeCode, {
+    const mapKey = perDay ? `${date}|${safeCode}` : safeCode;
+    if (!rows.has(mapKey)) {
+      rows.set(mapKey, {
+        ...(perDay ? { date } : {}),
         code: safeCode,
         name: names.get(safeCode) || name || safeCode,
         onTime: 0,
@@ -91,10 +101,12 @@ export function performanceSummaryRows(staff, data, range, checklistStart, now =
         grade: 'Chưa có dữ liệu',
       });
     }
-    return rows.get(safeCode);
+    return rows.get(mapKey);
   }
 
-  for (const person of staff) if (person.active) employee(person.code, person.name);
+  if (!perDay) {
+    for (const person of staff) if (person.active) employee(person.code, person.name);
+  }
 
   const coveredEnd = new Set();
   const coveredOpen = new Set();
@@ -107,7 +119,7 @@ export function performanceSummaryRows(staff, data, range, checklistStart, now =
 
       if (item.openSubmittedAt != null) {
         coveredOpen.add(key);
-        const row = employee(item.code, item.name);
+        const row = employee(item.code, item.name, item.date);
         if (item.openSubmittedAt <= openDueAt) {
           row.openOnTime++;
           row.onTime++;
@@ -118,7 +130,7 @@ export function performanceSummaryRows(staff, data, range, checklistStart, now =
         }
       } else if (openDueAt <= now && (item.openNotified || (Number.isFinite(checklistStart) && item.startsAt >= checklistStart))) {
         coveredOpen.add(key);
-        const row = employee(item.code, item.name);
+        const row = employee(item.code, item.name, item.date);
         row.openMissing++;
         row.missing++;
       }
@@ -127,7 +139,7 @@ export function performanceSummaryRows(staff, data, range, checklistStart, now =
         const tracked = item.notified || (Number.isFinite(checklistStart) && item.startsAt >= checklistStart);
         if (item.submittedAt != null || tracked) {
           coveredEnd.add(key);
-          const row = employee(item.code, item.name);
+          const row = employee(item.code, item.name, item.date);
           if (item.submittedAt == null) {
             row.closeMissing++;
             row.missing++;
@@ -154,52 +166,59 @@ export function performanceSummaryRows(staff, data, range, checklistStart, now =
       const matched = byName.get(nameKey(sub.employee)) || [];
       if (matched.length === 1) code = matched[0].code;
     }
-    const row = employee(code, sub.employee);
+    const safeCode = code || ('NAME:' + nameKey(sub.employee));
     const seeding = Number(sub.seedingCount ?? sub.structured?.seedingCount ?? 0);
-    if (Number.isFinite(seeding) && seeding > 0) row.seedingCount += seeding;
-
-    const slotKey = [sub.date, sub.shift || '', row.code].join('|');
+    const slotKey = [sub.date, sub.shift || '', safeCode].join('|');
     const reportType = sub.reportType || 'cuoi_ca';
+    let row = null;
+    const getRow = () => (row || (row = employee(code, sub.employee, sub.date)));
+
+    if (Number.isFinite(seeding) && seeding > 0) getRow().seedingCount += seeding;
+
     if (reportType === 'dau_ca') {
       if (!coveredOpen.has(slotKey) && !seenSubKeys.has('open|' + slotKey)) {
         seenSubKeys.add('open|' + slotKey);
+        const target = getRow();
         if (sub.status === 'late') {
-          row.openLate++;
-          row.late++;
-          row.totalLateMinutes += Number(sub.lateMinutes || 1);
+          target.openLate++;
+          target.late++;
+          target.totalLateMinutes += Number(sub.lateMinutes || 1);
         } else {
-          row.openOnTime++;
-          row.onTime++;
+          target.openOnTime++;
+          target.onTime++;
         }
-        row.completed += sub.assessment?.completed ?? 0;
-        row.incomplete += sub.assessment?.incomplete ?? 0;
+        target.completed += sub.assessment?.completed ?? 0;
+        target.incomplete += sub.assessment?.incomplete ?? 0;
       }
     } else if (!coveredEnd.has(slotKey) && !seenSubKeys.has('end|' + slotKey)) {
       seenSubKeys.add('end|' + slotKey);
+      const target = getRow();
       if (sub.status === 'late') {
-        row.closeLate++;
-        row.late++;
+        target.closeLate++;
+        target.late++;
       } else {
-        row.closeOnTime++;
-        row.onTime++;
+        target.closeOnTime++;
+        target.onTime++;
       }
-      row.completed += sub.assessment?.completed ?? 0;
-      row.incomplete += sub.assessment?.incomplete ?? 0;
+      target.completed += sub.assessment?.completed ?? 0;
+      target.incomplete += sub.assessment?.incomplete ?? 0;
     }
   }
 
-  for (const week of data.registrations || []) {
-    for (const result of week.employees || []) {
-      const row = employee(result.code, result.name);
-      if (result.registered) row.registered++;
-      else row.missedRegistration++;
+  if (!perDay) {
+    for (const week of data.registrations || []) {
+      for (const result of week.employees || []) {
+        const row = employee(result.code, result.name);
+        if (result.registered) row.registered++;
+        else row.missedRegistration++;
+      }
     }
   }
 
   for (const row of rows.values()) {
     const totalTimely = row.onTime + row.late + row.missing;
     const totalAssessed = row.completed + row.incomplete;
-    const totalRegs = row.registered + row.missedRegistration;
+    const totalRegs = perDay ? 0 : (row.registered + row.missedRegistration);
     let weighted = 0;
     let weightSum = 0;
     if (totalTimely > 0) {
@@ -221,5 +240,10 @@ export function performanceSummaryRows(staff, data, range, checklistStart, now =
     row.grade = gradeForScore(row.score);
   }
 
+  if (perDay) {
+    return [...rows.values()]
+      .filter(r => (r.onTime + r.late + r.missing > 0) || (r.completed + r.incomplete > 0) || r.seedingCount > 0)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.name.localeCompare(b.name, 'vi') || a.code.localeCompare(b.code));
+  }
   return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.code.localeCompare(b.code));
 }

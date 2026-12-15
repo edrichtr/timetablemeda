@@ -50,6 +50,7 @@ export const CUOI_CA_HEADERS = [
 
 export const PERFORMANCE_HEADERS = [
   'Tháng',
+  'Ngày / Tổng hợp',
   'Mã NV',
   'Nhân viên',
   'Tổng ca phân công',
@@ -164,8 +165,10 @@ export function performanceToSheetRow(month, row) {
   const assessed = (row.completed || 0) + (row.incomplete || 0);
   const pct = assessed ? Math.round((row.completed / assessed) * 100) + '%' : '—';
   const totalShifts = (row.onTime || 0) + (row.late || 0) + (row.missing || 0);
+  const periodLabel = row.date ? row.date : ('TỔNG THÁNG ' + (month || ''));
   return [
     month || '',
+    periodLabel,
     row.code || '',
     row.name || '',
     totalShifts,

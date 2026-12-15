@@ -21,7 +21,7 @@ export const CUOI_CA_HEADERS = [
 ];
 
 export const PERFORMANCE_HEADERS = [
-  'Tháng', 'Mã NV', 'Nhân viên', 'Tổng ca phân công',
+  'Tháng', 'Ngày / Tổng hợp', 'Mã NV', 'Nhân viên', 'Tổng ca phân công',
   'Đầu ca đúng hạn (<=30p)', 'Đầu ca muộn (>30p)', 'Thiếu đầu ca',
   'Cuối ca đúng hạn', 'Cuối ca muộn',
   'Mục đạt', 'Mục chưa đạt', '% Hoàn thành mục',
@@ -126,8 +126,10 @@ export function performanceToSheetRow(month: string, row: PerformanceSummaryRow)
   const assessed = (row.completed || 0) + (row.incomplete || 0);
   const pct = assessed ? Math.round((row.completed / assessed) * 100) + '%' : '—';
   const totalShifts = (row.onTime || 0) + (row.late || 0) + (row.missing || 0);
+  const periodLabel = row.date ? row.date : ('TỔNG THÁNG ' + (month || ''));
   return [
     month || '',
+    periodLabel,
     row.code || '',
     row.name || '',
     totalShifts,

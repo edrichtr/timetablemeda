@@ -6,7 +6,7 @@ const { syncCurrentPublications, reviewRegistrationDeadline, reviewMissingCheckl
 const { messageRef, buildZaloEventMessage, splitMessage, deliverMessage, deliverPending } = require('../functions/zalo');
 const { DAU_CA_HEADERS, CUOI_CA_HEADERS, PERFORMANCE_HEADERS, submissionToDauCaRow, submissionToCuoiCaRow, performanceToSheetRow, parseSheetId } = require('../js/sheets-export.js');
 const { LEADER_EVAL_HEADERS, leaderEvalToSheetRow } = require('../js/leader-evaluation.js');
-const { monthRange, performanceSummaryRows } = require('../js/workforce-report.js');
+const { monthRange, performanceSummaryRows, dailyPerformanceRows } = require('../js/workforce-report.js');
 
 const PROJECT = 'lichlammeda';
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
@@ -664,17 +664,102 @@ function appendUniqueRows(sheet, headers, rows) {
   return toInsert.length;
 }
 
+function cellToMonthKey(val) {
+  if (val instanceof Date && Number.isFinite(val.getTime())) {
+    try {
+      return new Intl.DateTimeFormat('sv-SE', { timeZone: TIME_ZONE }).format(val).slice(0, 7);
+    } catch {
+      return new Date(val.getTime() + 7 * 3600000).toISOString().slice(0, 7);
+    }
+  }
+  const m = String(val ?? '').trim().match(/^(\d{4}-\d{2})/);
+  return m ? m[1] : '';
+}
+
+function cellToDateOrPeriod(val) {
+  if (val instanceof Date && Number.isFinite(val.getTime())) {
+    try {
+      return new Intl.DateTimeFormat('sv-SE', { timeZone: TIME_ZONE }).format(val).slice(0, 10);
+    } catch {
+      return new Date(val.getTime() + 7 * 3600000).toISOString().slice(0, 10);
+    }
+  }
+  return String(val ?? '');
+}
+
 function upsertPerformanceRows(sheet, perfHeaders, month, perfRows) {
   if (!Array.isArray(perfRows) || !perfRows.length) return 0;
   const width = perfHeaders.length;
   const lastRow = sheet.getLastRow();
-  const existing = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, width).getValues() : [];
-  const monthKey = String(month || '');
-  const otherMonths = monthKey ? existing.filter(r => String(r[0]) !== monthKey).map(r => fitSheetRow(r, width)) : [];
-  const fittedIncoming = perfRows.map(r => fitSheetRow(r, width));
-  const merged = [...otherMonths, ...fittedIncoming];
-  if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, width).clearContent();
-  if (merged.length) sheet.getRange(2, 1, merged.length, width).setValues(merged);
+  const lastCol = typeof sheet.getLastColumn === 'function' ? Math.max(sheet.getLastColumn(), width) : width;
+
+  let hadOldLayout = false;
+  if (lastRow >= 1) {
+    const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0] || [];
+    if (String(headerRow[1] || '') !== String(perfHeaders[1] || '')) {
+      hadOldLayout = true;
+      const hdrRange = sheet.getRange(1, 1, 1, width);
+      hdrRange.setValues([perfHeaders]);
+      if (typeof hdrRange.setFontWeight === 'function') hdrRange.setFontWeight('bold');
+      if (typeof sheet.setFrozenRows === 'function') sheet.setFrozenRows(1);
+    }
+  }
+
+  const existing = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, lastCol).getValues() : [];
+  const monthKey = cellToMonthKey(month);
+  const otherMonths = [];
+  if (monthKey) {
+    for (const rawRow of existing) {
+      const rowMonth = cellToMonthKey(rawRow[0]);
+      if (!rowMonth || rowMonth === monthKey) continue;
+      const periodCell = cellToDateOrPeriod(rawRow[1]);
+      const isNewFormat = !hadOldLayout && (periodCell.startsWith('TỔNG THÁNG') || /^\d{4}-\d{2}-\d{2}$/.test(periodCell));
+      const upgraded = isNewFormat
+        ? [rowMonth, periodCell, ...rawRow.slice(2)]
+        : [rowMonth, 'TỔNG THÁNG ' + rowMonth, ...rawRow.slice(1)];
+      otherMonths.push(fitSheetRow(upgraded, width));
+    }
+  }
+
+  const fittedIncoming = perfRows.map(r => {
+    const fitted = fitSheetRow(r, width);
+    fitted[0] = cellToMonthKey(fitted[0]) || String(fitted[0] || '');
+    fitted[1] = cellToDateOrPeriod(fitted[1]);
+    return fitted;
+  });
+
+  const deduped = [];
+  const seen = new Set();
+  for (const row of [...otherMonths, ...fittedIncoming]) {
+    const k = `${row[0]}|${row[1]}|${row[2]}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(row);
+  }
+
+  if (lastRow > 1) {
+    const oldBody = sheet.getRange(2, 1, lastRow - 1, lastCol);
+    oldBody.clearContent();
+    if (typeof oldBody.setBackground === 'function') oldBody.setBackground(null);
+    if (typeof oldBody.setFontWeight === 'function') oldBody.setFontWeight('normal');
+  }
+
+  if (deduped.length) {
+    const textCols = sheet.getRange(2, 1, deduped.length, 2);
+    if (typeof textCols.setNumberFormat === 'function') textCols.setNumberFormat('@');
+    const bodyRange = sheet.getRange(2, 1, deduped.length, width);
+    bodyRange.setValues(deduped);
+    if (typeof bodyRange.setFontWeights === 'function') {
+      bodyRange.setFontWeights(
+        deduped.map(r => Array(width).fill(String(r[1]).startsWith('TỔNG THÁNG') ? 'bold' : 'normal')),
+      );
+    }
+    if (typeof bodyRange.setBackgrounds === 'function') {
+      bodyRange.setBackgrounds(
+        deduped.map(r => Array(width).fill(String(r[1]).startsWith('TỔNG THÁNG') ? '#eef6f0' : '#ffffff')),
+      );
+    }
+  }
   return fittedIncoming.length;
 }
 
@@ -1265,18 +1350,14 @@ function computePerformanceSheetRowsSync(targetMonth, now) {
     ? null
     : (typeof rawStart === 'number' && Number.isFinite(rawStart) ? Number(rawStart) : null);
 
-  const summary = performanceSummaryRows(
-    staff,
-    {
-      checklists: checklistDocs.map(d => d.data),
-      registrations: regDocs.map(d => d.data),
-      submissions: subDocs.map(d => ({ ...d.data, id: d.id })),
-    },
-    range,
-    checklistStart,
-    now,
-  );
-  return summary.map(r => performanceToSheetRow(targetMonth, r));
+  const perfData = {
+    checklists: checklistDocs.map(d => d.data),
+    registrations: regDocs.map(d => d.data),
+    submissions: subDocs.map(d => ({ ...d.data, id: d.id })),
+  };
+  const daily = dailyPerformanceRows(staff, perfData, range, checklistStart, now);
+  const summary = performanceSummaryRows(staff, perfData, range, checklistStart, now);
+  return [...daily, ...summary].map(r => performanceToSheetRow(targetMonth, r));
 }
 
 function _syncSpreadsheetUnlocked(props, opts = {}) {
@@ -1399,13 +1480,15 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
   const targetMonth = String(opts.month || '').trim() ||
     new Intl.DateTimeFormat('sv-SE', { timeZone: TIME_ZONE }).format(new Date(now)).slice(0, 7);
 
-  if (Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
+  if (opts.pullFromFirestore === false && Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
     perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, opts.clientPerformanceRows);
   } else if (opts.syncPerformance !== false) {
     try {
       const perfRows = computePerformanceSheetRowsSync(targetMonth, now);
       if (perfRows.length) {
         perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, perfRows);
+      } else if (Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
+        perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, opts.clientPerformanceRows);
       }
     } catch (perfErr) {
       console.warn('Sheet perf sync:', perfErr?.message || perfErr);

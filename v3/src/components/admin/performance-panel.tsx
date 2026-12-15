@@ -23,8 +23,10 @@ import {
 import { TIMEZONE } from '@/lib/constants';
 import {
   ChecklistSubmission,
+  DailyPerformanceRow,
   PerformanceSummaryRow,
   StaffMember,
+  dailyPerformanceRows,
   monthRange,
   performanceSummaryRows,
 } from '@/lib/workforce-report';
@@ -75,6 +77,8 @@ export function PerformancePanel({
 }: PerformancePanelProps) {
   const [month, setMonth] = React.useState('');
   const [rows, setRows] = React.useState<PerformanceSummaryRow[]>([]);
+  const [dailyRows, setDailyRows] = React.useState<DailyPerformanceRow[]>([]);
+  const [viewMode, setViewMode] = React.useState<'monthly' | 'daily'>('monthly');
   const [loading, setLoading] = React.useState(false);
   const [checklistStart, setChecklistStart] = React.useState<number | null>(null);
   const [gradeFilter, setGradeFilter] = React.useState<GradeFilter>('all');
@@ -107,8 +111,11 @@ export function PerformancePanel({
       for (const s of recentSubmissions) {
         if (!s.id || !knownIds.has(s.id)) mergedSubs.push(s);
       }
-      const computed = performanceSummaryRows(staff, { ...data, submissions: mergedSubs }, range, checklistStart);
+      const perfInput = { ...data, submissions: mergedSubs };
+      const computed = performanceSummaryRows(staff, perfInput, range, checklistStart);
+      const computedDaily = dailyPerformanceRows(staff, perfInput, range, checklistStart);
       setRows(computed);
+      setDailyRows(computedDaily);
       onRowsUpdated?.(computed);
     } catch (err) {
       toast.error('Không tải được báo cáo hiệu suất: ' + ((err as Error)?.message || 'lỗi'));
@@ -153,6 +160,11 @@ export function PerformancePanel({
     if (gradeFilter === 'all') return rows;
     return rows.filter(r => r.grade === gradeFilter);
   }, [rows, gradeFilter]);
+
+  const filteredDailyRows = React.useMemo(() => {
+    if (gradeFilter === 'all') return dailyRows;
+    return dailyRows.filter(r => r.grade === gradeFilter);
+  }, [dailyRows, gradeFilter]);
 
   const staffChartData = React.useMemo(() => {
     const top = [...rows]
@@ -229,6 +241,16 @@ export function PerformancePanel({
       },
     },
   ], []);
+
+  const activeColumns: ColumnDef<PerformanceSummaryRow>[] = React.useMemo(() => {
+    if (viewMode !== 'daily') return columns;
+    const dateCol: ColumnDef<PerformanceSummaryRow> = {
+      accessorKey: 'date',
+      header: 'Ngày',
+      cell: ({ row }) => <span className="font-mono text-xs whitespace-nowrap">{row.original.date || '—'}</span>,
+    };
+    return [dateCol, ...columns];
+  }, [viewMode, columns]);
 
   const handleSendZaloReport = async () => {
     const text = formatZaloMessage('performance-report', { month, rows }, zaloPublic);
@@ -392,9 +414,9 @@ export function PerformancePanel({
                   downloadCsv(
                     `MeDa_HieuSuat_${month}.csv`,
                     PERFORMANCE_HEADERS,
-                    rows.map(r => performanceToSheetRow(month, r)),
+                    [...dailyRows, ...rows].map(r => performanceToSheetRow(month, r)),
                   );
-                  toast.success('Đã xuất CSV hiệu suất ✓');
+                  toast.success('Đã xuất CSV hiệu suất từng ngày + tổng tháng ✓');
                 }}
               >
                 <FileDown className="h-3.5 w-3.5" />
@@ -416,22 +438,42 @@ export function PerformancePanel({
             </div>
           ) : (
           <DataTable
-            columns={columns}
-            data={filteredRows}
-            searchPlaceholder="Tìm theo mã NV hoặc tên…"
+            columns={activeColumns}
+            data={viewMode === 'daily' ? filteredDailyRows : filteredRows}
+            searchPlaceholder={viewMode === 'daily' ? 'Tìm theo ngày, mã NV hoặc tên…' : 'Tìm theo mã NV hoặc tên…'}
             toolbar={
-              <div className="flex flex-wrap gap-1.5">
-                {GRADE_FILTERS.map(({ value, label }) => (
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                <div className="flex flex-wrap gap-1.5">
                   <Button
-                    key={value}
                     type="button"
                     size="sm"
-                    variant={gradeFilter === value ? 'default' : 'outline'}
-                    onClick={() => setGradeFilter(value)}
+                    variant={viewMode === 'monthly' ? 'default' : 'outline'}
+                    onClick={() => setViewMode('monthly')}
                   >
-                    {label}
+                    Tổng hợp cả tháng ({rows.length})
                   </Button>
-                ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={viewMode === 'daily' ? 'default' : 'outline'}
+                    onClick={() => setViewMode('daily')}
+                  >
+                    Chi tiết từng ngày ({dailyRows.length})
+                  </Button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {GRADE_FILTERS.map(({ value, label }) => (
+                    <Button
+                      key={value}
+                      type="button"
+                      size="sm"
+                      variant={gradeFilter === value ? 'default' : 'outline'}
+                      onClick={() => setGradeFilter(value)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
               </div>
             }
           />

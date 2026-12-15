@@ -1533,8 +1533,10 @@ var MedaAutomation = (() => {
     const assessed = (row.completed || 0) + (row.incomplete || 0);
     const pct = assessed ? Math.round(row.completed / assessed * 100) + "%" : "\u2014";
     const totalShifts = (row.onTime || 0) + (row.late || 0) + (row.missing || 0);
+    const periodLabel = row.date ? row.date : "T\u1ED4NG TH\xC1NG " + (month || "");
     return [
       month || "",
+      periodLabel,
       row.code || "",
       row.name || "",
       totalShifts,
@@ -1776,6 +1778,7 @@ var MedaAutomation = (() => {
       ];
       PERFORMANCE_HEADERS = [
         "Th\xE1ng",
+        "Ng\xE0y / T\u1ED5ng h\u1EE3p",
         "M\xE3 NV",
         "Nh\xE2n vi\xEAn",
         "T\u1ED5ng ca ph\xE2n c\xF4ng",
@@ -2068,6 +2071,7 @@ var MedaAutomation = (() => {
   // js/workforce-report.js
   var workforce_report_exports = {};
   __export(workforce_report_exports, {
+    dailyPerformanceRows: () => dailyPerformanceRows,
     gradeForScore: () => gradeForScore,
     monthRange: () => monthRange,
     performanceRows: () => performanceRows,
@@ -2132,6 +2136,12 @@ var MedaAutomation = (() => {
     return "C\u1EA3nh b\xE1o";
   }
   function performanceSummaryRows(staff, data, range, checklistStart, now = Date.now()) {
+    return collectPerformanceRows(staff, data, range, checklistStart, now, false);
+  }
+  function dailyPerformanceRows(staff, data, range, checklistStart, now = Date.now()) {
+    return collectPerformanceRows(staff, data, range, checklistStart, now, true);
+  }
+  function collectPerformanceRows(staff, data, range, checklistStart, now = Date.now(), perDay = false) {
     const names = new Map(staff.map((person) => [person.code, person.name]));
     const byName = /* @__PURE__ */ new Map();
     for (const person of staff) {
@@ -2140,10 +2150,12 @@ var MedaAutomation = (() => {
       byName.get(k).push(person);
     }
     const rows = /* @__PURE__ */ new Map();
-    function employee(code, name) {
+    function employee(code, name, date = "") {
       const safeCode = code || "NAME:" + nameKey(name);
-      if (!rows.has(safeCode)) {
-        rows.set(safeCode, {
+      const mapKey = perDay ? `${date}|${safeCode}` : safeCode;
+      if (!rows.has(mapKey)) {
+        rows.set(mapKey, {
+          ...perDay ? { date } : {},
           code: safeCode,
           name: names.get(safeCode) || name || safeCode,
           onTime: 0,
@@ -2165,9 +2177,11 @@ var MedaAutomation = (() => {
           grade: "Ch\u01B0a c\xF3 d\u1EEF li\u1EC7u"
         });
       }
-      return rows.get(safeCode);
+      return rows.get(mapKey);
     }
-    for (const person of staff) if (person.active) employee(person.code, person.name);
+    if (!perDay) {
+      for (const person of staff) if (person.active) employee(person.code, person.name);
+    }
     const coveredEnd = /* @__PURE__ */ new Set();
     const coveredOpen = /* @__PURE__ */ new Set();
     for (const week of data.checklists || []) {
@@ -2177,7 +2191,7 @@ var MedaAutomation = (() => {
         const key = [item.date, item.shift, item.code].join("|");
         if (item.openSubmittedAt != null) {
           coveredOpen.add(key);
-          const row = employee(item.code, item.name);
+          const row = employee(item.code, item.name, item.date);
           if (item.openSubmittedAt <= openDueAt) {
             row.openOnTime++;
             row.onTime++;
@@ -2188,7 +2202,7 @@ var MedaAutomation = (() => {
           }
         } else if (openDueAt <= now && (item.openNotified || Number.isFinite(checklistStart) && item.startsAt >= checklistStart)) {
           coveredOpen.add(key);
-          const row = employee(item.code, item.name);
+          const row = employee(item.code, item.name, item.date);
           row.openMissing++;
           row.missing++;
         }
@@ -2196,7 +2210,7 @@ var MedaAutomation = (() => {
           const tracked = item.notified || Number.isFinite(checklistStart) && item.startsAt >= checklistStart;
           if (item.submittedAt != null || tracked) {
             coveredEnd.add(key);
-            const row = employee(item.code, item.name);
+            const row = employee(item.code, item.name, item.date);
             if (item.submittedAt == null) {
               row.closeMissing++;
               row.missing++;
@@ -2221,49 +2235,55 @@ var MedaAutomation = (() => {
         const matched = byName.get(nameKey(sub.employee)) || [];
         if (matched.length === 1) code = matched[0].code;
       }
-      const row = employee(code, sub.employee);
+      const safeCode = code || "NAME:" + nameKey(sub.employee);
       const seeding = Number(sub.seedingCount ?? sub.structured?.seedingCount ?? 0);
-      if (Number.isFinite(seeding) && seeding > 0) row.seedingCount += seeding;
-      const slotKey = [sub.date, sub.shift || "", row.code].join("|");
+      const slotKey = [sub.date, sub.shift || "", safeCode].join("|");
       const reportType = sub.reportType || "cuoi_ca";
+      let row = null;
+      const getRow = () => row || (row = employee(code, sub.employee, sub.date));
+      if (Number.isFinite(seeding) && seeding > 0) getRow().seedingCount += seeding;
       if (reportType === "dau_ca") {
         if (!coveredOpen.has(slotKey) && !seenSubKeys.has("open|" + slotKey)) {
           seenSubKeys.add("open|" + slotKey);
+          const target = getRow();
           if (sub.status === "late") {
-            row.openLate++;
-            row.late++;
-            row.totalLateMinutes += Number(sub.lateMinutes || 1);
+            target.openLate++;
+            target.late++;
+            target.totalLateMinutes += Number(sub.lateMinutes || 1);
           } else {
-            row.openOnTime++;
-            row.onTime++;
+            target.openOnTime++;
+            target.onTime++;
           }
-          row.completed += sub.assessment?.completed ?? 0;
-          row.incomplete += sub.assessment?.incomplete ?? 0;
+          target.completed += sub.assessment?.completed ?? 0;
+          target.incomplete += sub.assessment?.incomplete ?? 0;
         }
       } else if (!coveredEnd.has(slotKey) && !seenSubKeys.has("end|" + slotKey)) {
         seenSubKeys.add("end|" + slotKey);
+        const target = getRow();
         if (sub.status === "late") {
-          row.closeLate++;
-          row.late++;
+          target.closeLate++;
+          target.late++;
         } else {
-          row.closeOnTime++;
-          row.onTime++;
+          target.closeOnTime++;
+          target.onTime++;
         }
-        row.completed += sub.assessment?.completed ?? 0;
-        row.incomplete += sub.assessment?.incomplete ?? 0;
+        target.completed += sub.assessment?.completed ?? 0;
+        target.incomplete += sub.assessment?.incomplete ?? 0;
       }
     }
-    for (const week of data.registrations || []) {
-      for (const result of week.employees || []) {
-        const row = employee(result.code, result.name);
-        if (result.registered) row.registered++;
-        else row.missedRegistration++;
+    if (!perDay) {
+      for (const week of data.registrations || []) {
+        for (const result of week.employees || []) {
+          const row = employee(result.code, result.name);
+          if (result.registered) row.registered++;
+          else row.missedRegistration++;
+        }
       }
     }
     for (const row of rows.values()) {
       const totalTimely = row.onTime + row.late + row.missing;
       const totalAssessed = row.completed + row.incomplete;
-      const totalRegs = row.registered + row.missedRegistration;
+      const totalRegs = perDay ? 0 : row.registered + row.missedRegistration;
       let weighted = 0;
       let weightSum = 0;
       if (totalTimely > 0) {
@@ -2283,6 +2303,9 @@ var MedaAutomation = (() => {
       }
       row.score = weightSum > 0 ? Math.round(weighted / weightSum) : null;
       row.grade = gradeForScore(row.score);
+    }
+    if (perDay) {
+      return [...rows.values()].filter((r) => r.onTime + r.late + r.missing > 0 || r.completed + r.incomplete > 0 || r.seedingCount > 0).sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.name.localeCompare(b.name, "vi") || a.code.localeCompare(b.code));
     }
     return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, "vi") || a.code.localeCompare(b.code));
   }
@@ -2305,7 +2328,7 @@ var MedaAutomation = (() => {
       var { messageRef, buildZaloEventMessage, splitMessage, deliverMessage, deliverPending } = require_zalo();
       var { DAU_CA_HEADERS: DAU_CA_HEADERS2, CUOI_CA_HEADERS: CUOI_CA_HEADERS2, PERFORMANCE_HEADERS: PERFORMANCE_HEADERS2, submissionToDauCaRow: submissionToDauCaRow2, submissionToCuoiCaRow: submissionToCuoiCaRow2, performanceToSheetRow: performanceToSheetRow2, parseSheetId: parseSheetId2 } = (init_sheets_export(), __toCommonJS(sheets_export_exports));
       var { LEADER_EVAL_HEADERS: LEADER_EVAL_HEADERS2, leaderEvalToSheetRow: leaderEvalToSheetRow2 } = (init_leader_evaluation(), __toCommonJS(leader_evaluation_exports));
-      var { monthRange: monthRange2, performanceSummaryRows: performanceSummaryRows2 } = (init_workforce_report(), __toCommonJS(workforce_report_exports));
+      var { monthRange: monthRange2, performanceSummaryRows: performanceSummaryRows2, dailyPerformanceRows: dailyPerformanceRows2 } = (init_workforce_report(), __toCommonJS(workforce_report_exports));
       var PROJECT = "lichlammeda";
       var TIME_ZONE = "Asia/Ho_Chi_Minh";
       var MINUTE = 6e4;
@@ -2927,17 +2950,92 @@ var MedaAutomation = (() => {
         sheet.getRange(lastRow + 1, 1, toInsert.length, headers.length).setValues(toInsert);
         return toInsert.length;
       }
+      function cellToMonthKey(val) {
+        if (val instanceof Date && Number.isFinite(val.getTime())) {
+          try {
+            return new Intl.DateTimeFormat("sv-SE", { timeZone: TIME_ZONE }).format(val).slice(0, 7);
+          } catch {
+            return new Date(val.getTime() + 7 * 36e5).toISOString().slice(0, 7);
+          }
+        }
+        const m2 = String(val ?? "").trim().match(/^(\d{4}-\d{2})/);
+        return m2 ? m2[1] : "";
+      }
+      function cellToDateOrPeriod(val) {
+        if (val instanceof Date && Number.isFinite(val.getTime())) {
+          try {
+            return new Intl.DateTimeFormat("sv-SE", { timeZone: TIME_ZONE }).format(val).slice(0, 10);
+          } catch {
+            return new Date(val.getTime() + 7 * 36e5).toISOString().slice(0, 10);
+          }
+        }
+        return String(val ?? "");
+      }
       function upsertPerformanceRows(sheet, perfHeaders, month, perfRows) {
         if (!Array.isArray(perfRows) || !perfRows.length) return 0;
         const width = perfHeaders.length;
         const lastRow = sheet.getLastRow();
-        const existing = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, width).getValues() : [];
-        const monthKey = String(month || "");
-        const otherMonths = monthKey ? existing.filter((r) => String(r[0]) !== monthKey).map((r) => fitSheetRow(r, width)) : [];
-        const fittedIncoming = perfRows.map((r) => fitSheetRow(r, width));
-        const merged = [...otherMonths, ...fittedIncoming];
-        if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, width).clearContent();
-        if (merged.length) sheet.getRange(2, 1, merged.length, width).setValues(merged);
+        const lastCol = typeof sheet.getLastColumn === "function" ? Math.max(sheet.getLastColumn(), width) : width;
+        let hadOldLayout = false;
+        if (lastRow >= 1) {
+          const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0] || [];
+          if (String(headerRow[1] || "") !== String(perfHeaders[1] || "")) {
+            hadOldLayout = true;
+            const hdrRange = sheet.getRange(1, 1, 1, width);
+            hdrRange.setValues([perfHeaders]);
+            if (typeof hdrRange.setFontWeight === "function") hdrRange.setFontWeight("bold");
+            if (typeof sheet.setFrozenRows === "function") sheet.setFrozenRows(1);
+          }
+        }
+        const existing = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, lastCol).getValues() : [];
+        const monthKey = cellToMonthKey(month);
+        const otherMonths = [];
+        if (monthKey) {
+          for (const rawRow of existing) {
+            const rowMonth = cellToMonthKey(rawRow[0]);
+            if (!rowMonth || rowMonth === monthKey) continue;
+            const periodCell = cellToDateOrPeriod(rawRow[1]);
+            const isNewFormat = !hadOldLayout && (periodCell.startsWith("T\u1ED4NG TH\xC1NG") || /^\d{4}-\d{2}-\d{2}$/.test(periodCell));
+            const upgraded = isNewFormat ? [rowMonth, periodCell, ...rawRow.slice(2)] : [rowMonth, "T\u1ED4NG TH\xC1NG " + rowMonth, ...rawRow.slice(1)];
+            otherMonths.push(fitSheetRow(upgraded, width));
+          }
+        }
+        const fittedIncoming = perfRows.map((r) => {
+          const fitted = fitSheetRow(r, width);
+          fitted[0] = cellToMonthKey(fitted[0]) || String(fitted[0] || "");
+          fitted[1] = cellToDateOrPeriod(fitted[1]);
+          return fitted;
+        });
+        const deduped = [];
+        const seen = /* @__PURE__ */ new Set();
+        for (const row of [...otherMonths, ...fittedIncoming]) {
+          const k = `${row[0]}|${row[1]}|${row[2]}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          deduped.push(row);
+        }
+        if (lastRow > 1) {
+          const oldBody = sheet.getRange(2, 1, lastRow - 1, lastCol);
+          oldBody.clearContent();
+          if (typeof oldBody.setBackground === "function") oldBody.setBackground(null);
+          if (typeof oldBody.setFontWeight === "function") oldBody.setFontWeight("normal");
+        }
+        if (deduped.length) {
+          const textCols = sheet.getRange(2, 1, deduped.length, 2);
+          if (typeof textCols.setNumberFormat === "function") textCols.setNumberFormat("@");
+          const bodyRange = sheet.getRange(2, 1, deduped.length, width);
+          bodyRange.setValues(deduped);
+          if (typeof bodyRange.setFontWeights === "function") {
+            bodyRange.setFontWeights(
+              deduped.map((r) => Array(width).fill(String(r[1]).startsWith("T\u1ED4NG TH\xC1NG") ? "bold" : "normal"))
+            );
+          }
+          if (typeof bodyRange.setBackgrounds === "function") {
+            bodyRange.setBackgrounds(
+              deduped.map((r) => Array(width).fill(String(r[1]).startsWith("T\u1ED4NG TH\xC1NG") ? "#eef6f0" : "#ffffff"))
+            );
+          }
+        }
         return fittedIncoming.length;
       }
       function getAppsScriptAccountEmail() {
@@ -3471,18 +3569,14 @@ var MedaAutomation = (() => {
         }
         const rawStart = connDoc?.matchingSince ?? connDoc?.activatedAt;
         const checklistStart = connDoc?.matchingEnabled === false ? null : typeof rawStart === "number" && Number.isFinite(rawStart) ? Number(rawStart) : null;
-        const summary = performanceSummaryRows2(
-          staff,
-          {
-            checklists: checklistDocs.map((d) => d.data),
-            registrations: regDocs.map((d) => d.data),
-            submissions: subDocs.map((d) => ({ ...d.data, id: d.id }))
-          },
-          range,
-          checklistStart,
-          now
-        );
-        return summary.map((r) => performanceToSheetRow2(targetMonth, r));
+        const perfData = {
+          checklists: checklistDocs.map((d) => d.data),
+          registrations: regDocs.map((d) => d.data),
+          submissions: subDocs.map((d) => ({ ...d.data, id: d.id }))
+        };
+        const daily = dailyPerformanceRows2(staff, perfData, range, checklistStart, now);
+        const summary = performanceSummaryRows2(staff, perfData, range, checklistStart, now);
+        return [...daily, ...summary].map((r) => performanceToSheetRow2(targetMonth, r));
       }
       function _syncSpreadsheetUnlocked(props, opts = {}) {
         const now = Number.isFinite(opts.now) ? opts.now : Date.now();
@@ -3592,13 +3686,15 @@ var MedaAutomation = (() => {
           cuoiCaAdded += appendUniqueRows(cuoiCaSheet, cuoiCaHeaders, opts.clientCuoiCaRows);
         }
         const targetMonth = String(opts.month || "").trim() || new Intl.DateTimeFormat("sv-SE", { timeZone: TIME_ZONE }).format(new Date(now)).slice(0, 7);
-        if (Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
+        if (opts.pullFromFirestore === false && Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
           perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, opts.clientPerformanceRows);
         } else if (opts.syncPerformance !== false) {
           try {
             const perfRows = computePerformanceSheetRowsSync(targetMonth, now);
             if (perfRows.length) {
               perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, perfRows);
+            } else if (Array.isArray(opts.clientPerformanceRows) && opts.clientPerformanceRows.length) {
+              perfCount = upsertPerformanceRows(perfSheet, performanceHeaders, targetMonth, opts.clientPerformanceRows);
             }
           } catch (perfErr) {
             console.warn("Sheet perf sync:", perfErr?.message || perfErr);
