@@ -12,7 +12,7 @@ import { WeekConfig, isRegistrationOpen } from '@/lib/cycle';
 import { cn, dayDate, fmtDayMonth, formatWeekRange } from '@/lib/utils';
 import { ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
 import type { FirebaseApi, PublicStaffMember } from '@/lib/firebase-service';
-import { StaffPicker } from './staff-picker';
+import { StaffIdentityFields } from './staff-picker';
 
 interface RegistrationViewProps {
   config: WeekConfig | null;
@@ -190,38 +190,19 @@ export function RegistrationView({
 
         <CardContent>
           <form onSubmit={handleSave} className="space-y-4">
-            <StaffPicker
+            <StaffIdentityFields
               staff={staffPublic}
-              selectedName={employeeName}
-              selectedCode={employeeCode}
+              nameId="reg-emp-name"
+              codeId="reg-emp-code"
+              nameLabel="Họ tên nhân viên *"
+              codeLabel="Mã NV (tùy chọn)"
+              namePlaceholder="Chọn hoặc nhập họ tên (tối đa 30 ký tự)"
+              nameMaxLength={30}
+              nameValue={employeeName}
+              codeValue={employeeCode}
               disabled={!isOpen}
-              onSelect={(name, code) => onProfileChange(name, code)}
+              onChange={onProfileChange}
             />
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="reg-emp-name">Họ tên nhân viên *</Label>
-                <Input
-                  id="reg-emp-name"
-                  value={employeeName}
-                  onChange={e => onProfileChange(e.target.value, employeeCode)}
-                  placeholder="Nhập họ tên (tối đa 30 ký tự)"
-                  maxLength={30}
-                  disabled={!isOpen}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="reg-emp-code">Mã NV (tùy chọn)</Label>
-                <Input
-                  id="reg-emp-code"
-                  value={employeeCode}
-                  onChange={e => onProfileChange(employeeName, e.target.value.toUpperCase())}
-                  placeholder="VD: NV01"
-                  maxLength={24}
-                  disabled={!isOpen}
-                />
-              </div>
-            </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs text-muted-foreground">

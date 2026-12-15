@@ -110,6 +110,7 @@ export function AdminShell() {
   const [schedule, setSchedule] = React.useState<{ week?: string; cells?: Record<string, string[]>; at?: number } | null>(null);
   const [registrations, setRegistrations] = React.useState<RegistrationRecord[]>([]);
   const [staff, setStaff] = React.useState<StaffMember[]>([]);
+  const [staffLoaded, setStaffLoaded] = React.useState(false);
   const [recentChecklists, setRecentChecklists] = React.useState<ChecklistSubmission[]>([]);
   const [checklistConn, setChecklistConn] = React.useState<Record<string, unknown> | null>(null);
   const [archives, setArchives] = React.useState<Array<Record<string, unknown> & { id: string }>>([]);
@@ -157,6 +158,7 @@ export function AdminShell() {
       if (!user || user.isAnonymous) {
         setUid(null);
         setIsAdmin(false);
+        setStaffLoaded(false);
         setChecklistConn(null);
         setPerfRows([]);
         return;
@@ -176,7 +178,10 @@ export function AdminShell() {
           stopData = [
             client.watchState<WeekConfig>('config', c => setConfig(c)),
             client.watchState('schedule', s => setSchedule(s as typeof schedule)),
-            client.watchStaff(list => setStaff(list)),
+            client.watchStaff(list => {
+              setStaff(list);
+              setStaffLoaded(true);
+            }),
             client.watchRecentChecklists(list => setRecentChecklists(list)),
             client.watchChecklistConnection(conn => setChecklistConn(conn), () => setChecklistConn(null)),
             client.watchArchives(list => setArchives(list)),
@@ -206,9 +211,9 @@ export function AdminShell() {
   }, [api, isAdmin, config?.week]);
 
   React.useEffect(() => {
-    if (!api || !isAdmin || staff.length === 0) return;
+    if (!api || !isAdmin || !staffLoaded) return;
     const activeList = staff
-      .filter(s => s.active)
+      .filter(s => s.active !== false)
       .map(s => ({ code: s.code, name: s.name }))
       .sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.code.localeCompare(b.code));
     const serialized = JSON.stringify(activeList);
@@ -218,7 +223,7 @@ export function AdminShell() {
       // Allow retry if sync failed
       lastStaffPublicJsonRef.current = '';
     });
-  }, [api, isAdmin, staff]);
+  }, [api, isAdmin, staff, staffLoaded]);
 
   const checklistStart = React.useMemo(() => {
     if (!checklistConn || checklistConn.matchingEnabled === false) return null;

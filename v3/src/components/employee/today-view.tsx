@@ -35,7 +35,7 @@ import { WeekConfig, formatDeadlineVietnam, formatIsoDate, getNextResetTime, isR
 import { cn, dayDate, fmtCountdown, formatWeekRange } from '@/lib/utils';
 import type { PublicStaffMember } from '@/lib/firebase-service';
 import type { LocalSubmittedItem } from './checklist-drawer';
-import { StaffPicker } from './staff-picker';
+import { StaffIdentityFields } from './staff-picker';
 
 interface TodayViewProps {
   config: WeekConfig | null;
@@ -166,35 +166,20 @@ export function TodayView({
 
         <CardContent className="space-y-4">
           {editingProfile && (
-            <div className="space-y-2.5 rounded-xl border bg-background/70 p-3">
-              <StaffPicker
+            <div className="rounded-xl border bg-background/70 p-3">
+              <StaffIdentityFields
                 staff={staffPublic}
-                selectedName={employeeName}
-                selectedCode={employeeCode}
-                onSelect={(name, code) => onProfileChange(name, code)}
+                nameId="today-emp-name"
+                codeId="today-emp-code"
+                nameLabel="Tên của bạn"
+                codeLabel="Mã NV (nếu có)"
+                namePlaceholder="Chọn hoặc nhập VD: Nguyễn Thảo Vy"
+                nameMaxLength={30}
+                nameValue={employeeName}
+                codeValue={employeeCode}
+                required={false}
+                onChange={onProfileChange}
               />
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label htmlFor="today-emp-name">Tên của bạn</Label>
-                  <Input
-                    id="today-emp-name"
-                    value={employeeName}
-                    onChange={e => onProfileChange(e.target.value, employeeCode)}
-                    placeholder="VD: Nguyễn Thảo Vy"
-                    maxLength={30}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="today-emp-code">Mã NV (nếu có)</Label>
-                  <Input
-                    id="today-emp-code"
-                    value={employeeCode}
-                    onChange={e => onProfileChange(employeeName, e.target.value.toUpperCase())}
-                    placeholder="VD: NV01"
-                    maxLength={24}
-                  />
-                </div>
-              </div>
             </div>
           )}
 

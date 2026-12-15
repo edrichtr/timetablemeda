@@ -32,7 +32,7 @@ import {
 import { compressPhotoToBlob, compressPhotoToDataUrl, cn, fmtDateTime, shortSubmissionCode } from '@/lib/utils';
 import { ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
 import type { FirebaseApi, PublicStaffMember } from '@/lib/firebase-service';
-import { StaffPicker } from './staff-picker';
+import { StaffIdentityFields } from './staff-picker';
 
 export interface LocalSubmittedItem {
   id: string;
@@ -599,39 +599,24 @@ export function ChecklistDrawer({
             </div>
           )}
 
-          <StaffPicker
+          <StaffIdentityFields
             staff={staffPublic}
-            selectedName={employeeName}
-            selectedCode={employeeCode}
+            nameId="v3-cl-name"
+            codeId="v3-cl-code"
+            nameLabel="Tên nhân viên *"
+            codeLabel="Mã NV (nếu có)"
+            namePlaceholder="Chọn tên hoặc nhập VD: Nguyễn Thảo Vy"
+            nameMaxLength={60}
+            nameValue={employeeName}
+            codeValue={employeeCode}
             disabled={submitting}
-            onSelect={(name, code) => {
+            onChange={(name, code) => {
               setEmployeeName(name);
               setEmployeeCode(code);
             }}
           />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="v3-cl-name">Tên nhân viên *</Label>
-              <Input
-                id="v3-cl-name"
-                value={employeeName}
-                onChange={e => setEmployeeName(e.target.value)}
-                placeholder="VD: Nguyễn Thảo Vy"
-                required
-                maxLength={60}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="v3-cl-code">Mã NV (nếu có)</Label>
-              <Input
-                id="v3-cl-code"
-                value={employeeCode}
-                onChange={e => setEmployeeCode(e.target.value.toUpperCase())}
-                placeholder="VD: NV01"
-                maxLength={24}
-              />
-            </div>
             <div className="space-y-1.5">
               <Label htmlFor="v3-cl-date">Ngày làm việc *</Label>
               <Input

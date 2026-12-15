@@ -215,6 +215,23 @@ export function EmployeeShell() {
 
   const config = React.useMemo(() => registrationSettings(rawConfig), [rawConfig]);
 
+  const effectiveStaffPublic = React.useMemo(() => {
+    if (staffPublic.length > 0) return staffPublic;
+    if (!schedule?.cells) return [] as PublicStaffMember[];
+    const byKey = new Map<string, PublicStaffMember>();
+    for (const list of Object.values(schedule.cells)) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        const name = typeof item === 'string' ? item.trim() : String(item?.name || '').trim();
+        const code = typeof item === 'string' ? '' : String(item?.employeeCode || '').trim().toUpperCase();
+        if (!name) continue;
+        const key = code || `NAME:${name.toLowerCase()}`;
+        if (!byKey.has(key)) byKey.set(key, { code, name });
+      }
+    }
+    return [...byKey.values()];
+  }, [staffPublic, schedule]);
+
   React.useEffect(() => {
     if (!api || !uid || !config?.week) {
       setMyReg(null);
@@ -549,7 +566,7 @@ export function EmployeeShell() {
             config={config}
             schedule={schedule}
             templates={templates}
-            staffPublic={staffPublic}
+            staffPublic={effectiveStaffPublic}
             employeeName={employeeName}
             employeeCode={employeeCode}
             onProfileChange={handleProfileChange}
@@ -569,7 +586,7 @@ export function EmployeeShell() {
             uid={uid}
             legacyId={legacyId}
             api={api}
-            staffPublic={staffPublic}
+            staffPublic={effectiveStaffPublic}
             employeeName={employeeName}
             employeeCode={employeeCode}
             onProfileChange={handleProfileChange}
@@ -671,7 +688,7 @@ export function EmployeeShell() {
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
         templates={templates}
-        staffPublic={staffPublic}
+        staffPublic={effectiveStaffPublic}
         initialTemplateId={drawerTemplateId}
         initialShift={drawerShift}
         initialName={employeeName}

@@ -309,11 +309,20 @@ try {
   }
   await denied(setDoc(doc(staff, 'meda/staffPublic'), { staff: [], updatedAt: Date.now() }));
 
-  // Employee submits registration on Đăng ký ca tab
+  // Employee uses integrated StaffIdentityFields combobox (auto-sync name <-> code) on Đăng ký ca tab
   await navEmp(emp, 'Đăng ký ca').click();
-  await emp.locator('select[aria-label="Chọn nhanh nhân viên"] option[value="NV01"]').waitFor({ state: 'attached' });
-  await emp.locator('select[aria-label="Chọn nhanh nhân viên"]').selectOption('NV01');
-  await emp.waitForFunction((expectedName) => document.querySelector('#reg-emp-name')?.value === expectedName, fullName);
+  await emp.getByText('2 NV', { exact: true }).waitFor();
+  await emp.locator('#reg-emp-code').fill('nv02');
+  await emp.waitForFunction((expectedName) => document.querySelector('#reg-emp-name')?.value === expectedName, nextName);
+  await emp.locator('button[aria-label="Mở danh sách nhân viên"]').click();
+  await emp.locator('[role="listbox"] [role="option"]', { hasText: 'NV01' }).click();
+  await emp.waitForFunction(
+    (expectedName) =>
+      document.querySelector('#reg-emp-name')?.value === expectedName &&
+      document.querySelector('#reg-emp-code')?.value === 'NV01',
+    fullName,
+  );
+  await emp.getByText('Tự khớp NV01 ✓').waitFor();
   await emp.locator('form div.rounded-xl', { hasText: 'Thứ 2' }).getByRole('button', { name: /Chiều/ }).click();
   await emp.locator('form div.rounded-xl', { hasText: 'Thứ 6' }).getByRole('button', { name: /Ca 2 tối/ }).click();
   await emp.getByText('2 ca đã chọn').waitFor();
@@ -343,6 +352,9 @@ try {
   await emp.getByRole('button', { name: /Báo cáo ĐẦU CA/ }).click();
   await drawer.waitFor();
   await drawer.getByText('Đã khôi phục bản nháp chưa nộp ✓').waitFor();
+  await drawer.locator('button[aria-label="Mở danh sách nhân viên"]').click();
+  await drawer.locator('[role="listbox"] [role="option"]', { hasText: 'NV01' }).click();
+  await drawer.getByText('Tự khớp NV01 ✓').waitFor();
   const photoNotes = drawer.getByPlaceholder('Ghi chú ảnh (tuỳ chọn hoặc thay thế khi camera lỗi)…');
   for (let i = 0; i < 3; i++) {
     await photoNotes.nth(i).fill('Đã kiểm tra thực tế ' + (i + 1));

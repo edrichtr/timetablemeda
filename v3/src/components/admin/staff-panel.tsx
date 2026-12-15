@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Archive, FileDown, KeyRound, UserPlus, Users } from 'lucide-react';
+import { Archive, FileDown, KeyRound, RefreshCw, UserPlus, Users } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -48,6 +48,7 @@ export function StaffPanel({ api, staff, archives }: StaffPanelProps) {
   const [code, setCode] = React.useState('');
   const [name, setName] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  const [syncingPublic, setSyncingPublic] = React.useState(false);
 
   const currentEmail = api.getCurrentEmail();
   const {
@@ -128,11 +129,39 @@ export function StaffPanel({ api, staff, archives }: StaffPanelProps) {
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Users className="h-4 w-4 text-primary" />
-            Danh sách Nhân sự ({staff.length})
-          </CardTitle>
-          <CardDescription>Quản lý mã nhân viên để ghép lịch tự động, chấm công 30p và tính hiệu suất</CardDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-primary" />
+                Danh sách Nhân sự ({staff.length})
+              </CardTitle>
+              <CardDescription>Quản lý mã nhân viên để ghép lịch tự động, chấm công 30p và tự khớp tên/mã ở trang Nhân viên</CardDescription>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={syncingPublic}
+              onClick={async () => {
+                setSyncingPublic(true);
+                try {
+                  const activeList = staff
+                    .filter(s => s.active !== false)
+                    .map(s => ({ code: s.code, name: s.name }))
+                    .sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.code.localeCompare(b.code));
+                  await api.saveStaffPublic(activeList);
+                  toast.success(`Đã đồng bộ ${activeList.length} nhân viên sang hộp chọn tên NV ✓`);
+                } catch (err) {
+                  toast.error('Chưa đồng bộ được danh sách: ' + ((err as Error)?.message || 'lỗi'));
+                } finally {
+                  setSyncingPublic(false);
+                }
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {syncingPublic ? 'Đang đồng bộ…' : 'Đồng bộ ngay sang hộp chọn tên NV'}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
           <form onSubmit={handleAddStaff} className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:items-end rounded-xl border bg-secondary/35 p-3">
