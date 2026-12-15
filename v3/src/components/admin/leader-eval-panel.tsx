@@ -5,7 +5,9 @@ import { ColumnDef } from '@tanstack/react-table';
 import {
   AlertTriangle,
   Award,
+  CalendarDays,
   CheckCircle2,
+  ChevronLeft,
   ClipboardCheck,
   Clock,
   Coffee,
@@ -13,9 +15,11 @@ import {
   FileSpreadsheet,
   FileText,
   Pencil,
+  Plus,
   RefreshCw,
   Sparkles,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -25,16 +29,23 @@ import { DataTable } from '@/components/ui/data-table';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { KpiCard } from '@/components/ui/kpi-card';
 import { todayVietnam } from '@/lib/checklist-templates';
+import { TIMEZONE } from '@/lib/constants';
+import type { WeekConfig } from '@/lib/cycle';
+import type { RegistrationRecord } from '@/lib/scheduling';
 import {
+  DailyShiftRosterItem,
   LEADER_EVAL_HEADERS,
   LEADER_SHIFT_LABELS,
   LEADER_WORKING_HOURS_PRESETS,
   LeaderEvaluationEntry,
+  RosterScheduleLike,
   STAGE1_OPTIONS,
   STAGE2_OPTIONS,
   STAGE3_OPTIONS,
   STAGE4_OPTIONS,
+  buildDailyShiftRoster,
   evaluateLeaderShift,
+  findMatchingEvaluation,
   formatCompliancePct,
   leaderEvalToSheetRow,
   summarizeLeaderEvaluations,
@@ -46,12 +57,36 @@ import type { StaffMember } from '@/lib/workforce-report';
 
 interface LeaderEvalPanelProps {
   api: FirebaseApi;
+  config: WeekConfig | null;
+  schedule: RosterScheduleLike | null;
+  registrations: RegistrationRecord[];
   staff: StaffMember[];
   relayUrl: string;
   webhookSecret?: string;
 }
 
 const CUSTOM_STAFF_VALUE = '__custom__';
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const base = Date.parse(iso + 'T12:00:00Z');
+  if (!Number.isFinite(base)) return iso;
+  return new Date(base + deltaDays * 86400000).toISOString().slice(0, 10);
+}
+
+function formatViDateLabel(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  try {
+    return new Intl.DateTimeFormat('vi-VN', {
+      weekday: 'long',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      timeZone: TIMEZONE,
+    }).format(new Date(iso + 'T12:00:00+07:00'));
+  } catch {
+    return iso;
+  }
+}
 
 function gradeBadgeVariant(grade?: string): 'success' | 'default' | 'destructive' {
   if (grade === 'Xuất sắc') return 'success';
@@ -118,12 +153,26 @@ function StageOptionGroup({
   );
 }
 
-export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderEvalPanelProps) {
+export function LeaderEvalPanel({
+  api,
+  config,
+  schedule,
+  registrations,
+  staff,
+  relayUrl,
+  webhookSecret,
+}: LeaderEvalPanelProps) {
   const [evaluations, setEvaluations] = React.useState<LeaderEvaluationEntry[]>([]);
   const [sheetMeta, setSheetMeta] = React.useState<SheetsConfig | null>(null);
   const [leaderSheetInput, setLeaderSheetInput] = React.useState('');
 
-  const currentMonth = React.useMemo(() => todayVietnam().slice(0, 7), []);
+  const todayIso = React.useMemo(() => todayVietnam(), []);
+  const yesterdayIso = React.useMemo(() => shiftIsoDate(todayIso, -1), [todayIso]);
+  const [targetDate, setTargetDate] = React.useState(todayIso);
+  const [activeRosterKey, setActiveRosterKey] = React.useState('');
+  const [manualMode, setManualMode] = React.useState(false);
+
+  const currentMonth = React.useMemo(() => todayIso.slice(0, 7), [todayIso]);
   const [monthFilter, setMonthFilter] = React.useState(currentMonth);
   const [staffFilter, setStaffFilter] = React.useState('all');
   const [gradeFilter, setGradeFilter] = React.useState<'all' | 'Xuất sắc' | 'Đạt chuẩn' | 'Cần nhắc nhở'>('all');
@@ -136,14 +185,36 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
     [staff],
   );
 
-  // Form state
+  // Automatic daily shift roster derived from published schedule or employee shift registrations
+  const roster = React.useMemo(
+    () =>
+      buildDailyShiftRoster({
+        date: targetDate,
+        configWeek: config?.week,
+        schedule,
+        registrations,
+        staff,
+      }),
+    [targetDate, config?.week, schedule, registrations, staff],
+  );
+
+  const rosterMatches = React.useMemo(
+    () => roster.items.map(item => ({ item, existing: findMatchingEvaluation(evaluations, item) })),
+    [roster.items, evaluations],
+  );
+
+  const doneCount = React.useMemo(() => rosterMatches.filter(m => Boolean(m.existing)).length, [rosterMatches]);
+  const allRosterDone = rosterMatches.length > 0 && doneCount === rosterMatches.length;
+
+  // Evaluation form state (shared cleanly by auto-roster and optional manual fallback)
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [editingCreatedAt, setEditingCreatedAt] = React.useState<number | undefined>(undefined);
-  const [selectedStaffCode, setSelectedStaffCode] = React.useState('');
-  const [customEmployee, setCustomEmployee] = React.useState('');
-  const [date, setDate] = React.useState(() => todayVietnam());
-  const [shiftLabel, setShiftLabel] = React.useState<string>('Ca tối');
-  const [workingHours, setWorkingHours] = React.useState<string>('18h - 22h');
+  const [manualStaffCode, setManualStaffCode] = React.useState('');
+  const [manualCustomEmployee, setManualCustomEmployee] = React.useState('');
+  const [manualDate, setManualDate] = React.useState(todayIso);
+  const [manualShiftLabel, setManualShiftLabel] = React.useState<string>('Ca tối');
+  const [manualWorkingHours, setManualWorkingHours] = React.useState<string>('18h - 22h');
+
   const [stage1PreShift, setStage1PreShift] = React.useState<string>('Đúng giờ');
   const [stage2Setup, setStage2Setup] = React.useState<string>('Đạt');
   const [stage3Service, setStage3Service] = React.useState<string>('Đạt');
@@ -167,13 +238,64 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
     };
   }, [api]);
 
-  React.useEffect(() => {
-    if (!selectedStaffCode && !editingId && activeStaff.length > 0) {
-      setSelectedStaffCode(activeStaff[0].code);
-    } else if (!selectedStaffCode && !editingId && activeStaff.length === 0) {
-      setSelectedStaffCode(CUSTOM_STAFF_VALUE);
+  const applyEvaluationFields = React.useCallback((existing: LeaderEvaluationEntry | null) => {
+    if (existing) {
+      setEditingId(existing.id);
+      setEditingCreatedAt(existing.createdAt);
+      setStage1PreShift(existing.stage1PreShift || 'Đúng giờ');
+      setStage2Setup(existing.stage2Setup || 'Đạt');
+      setStage3Service(existing.stage3Service || 'Đạt');
+      setStage4Closing(existing.stage4Closing || 'Đạt');
+      setCupsSold(existing.cupsSold === null || existing.cupsSold === undefined ? '' : String(existing.cupsSold));
+      setNotes(existing.notes || '');
+    } else {
+      setEditingId(null);
+      setEditingCreatedAt(undefined);
+      setStage1PreShift('Đúng giờ');
+      setStage2Setup('Đạt');
+      setStage3Service('Đạt');
+      setStage4Closing('Đạt');
+      setCupsSold('');
+      setNotes('');
     }
-  }, [activeStaff, selectedStaffCode, editingId]);
+  }, []);
+
+  const selectRosterItem = React.useCallback(
+    (item: DailyShiftRosterItem) => {
+      setManualMode(false);
+      setActiveRosterKey(item.key);
+      applyEvaluationFields(findMatchingEvaluation(evaluations, item));
+    },
+    [evaluations, applyEvaluationFields],
+  );
+
+  // Auto-select first pending shift card whenever roster changes and nothing valid is selected
+  React.useEffect(() => {
+    if (manualMode) return;
+    if (!rosterMatches.length) {
+      setActiveRosterKey('');
+      return;
+    }
+    const existingSelection = rosterMatches.find(m => m.item.key === activeRosterKey);
+    if (!existingSelection) {
+      const nextTarget = rosterMatches.find(m => !m.existing) || rosterMatches[0];
+      setActiveRosterKey(nextTarget.item.key);
+      applyEvaluationFields(nextTarget.existing);
+    }
+  }, [rosterMatches, activeRosterKey, manualMode, applyEvaluationFields]);
+
+  React.useEffect(() => {
+    if (!manualStaffCode && activeStaff.length > 0) {
+      setManualStaffCode(activeStaff[0].code);
+    } else if (!manualStaffCode && activeStaff.length === 0) {
+      setManualStaffCode(CUSTOM_STAFF_VALUE);
+    }
+  }, [activeStaff, manualStaffCode]);
+
+  const activeEntry = React.useMemo(
+    () => rosterMatches.find(m => m.item.key === activeRosterKey) || null,
+    [rosterMatches, activeRosterKey],
+  );
 
   const preview = React.useMemo(
     () =>
@@ -246,17 +368,6 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
     }
   };
 
-  const resetFormKeepShift = () => {
-    setEditingId(null);
-    setEditingCreatedAt(undefined);
-    setStage1PreShift('Đúng giờ');
-    setStage2Setup('Đạt');
-    setStage3Service('Đạt');
-    setStage4Closing('Đạt');
-    setCupsSold('');
-    setNotes('');
-  };
-
   const fillPerfect = () => {
     setStage1PreShift('Đúng giờ');
     setStage2Setup('Đạt');
@@ -266,15 +377,34 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const chosenStaff = activeStaff.find(s => s.code === selectedStaffCode);
-    const employee = chosenStaff ? chosenStaff.name : customEmployee.trim();
-    const employeeCode = chosenStaff ? chosenStaff.code : '';
+
+    let employee = '';
+    let employeeCode = '';
+    let evalDate = targetDate;
+    let evalShift = 'Ca tối';
+    let evalHours = '18h - 22h';
+
+    if (!manualMode && activeEntry) {
+      employee = activeEntry.item.employee;
+      employeeCode = activeEntry.item.employeeCode;
+      evalDate = activeEntry.item.date;
+      evalShift = activeEntry.item.shiftLabel;
+      evalHours = activeEntry.item.workingHours;
+    } else {
+      const chosenStaff = activeStaff.find(s => s.code === manualStaffCode);
+      employee = chosenStaff ? chosenStaff.name : manualCustomEmployee.trim();
+      employeeCode = chosenStaff ? chosenStaff.code : '';
+      evalDate = manualDate;
+      evalShift = manualShiftLabel;
+      evalHours = manualWorkingHours.trim() || '18h - 22h';
+    }
+
     if (!employee) {
-      toast.error('Hãy chọn hoặc nhập tên nhân viên cần đánh giá.');
+      toast.error('Chưa xác định được nhân viên để đánh giá.');
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      toast.error('Hãy chọn ngày làm việc hợp lệ.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(evalDate)) {
+      toast.error('Ngày làm việc không hợp lệ.');
       return;
     }
     const parsedCups = cupsSold.trim() === '' ? null : Math.max(0, Math.round(Number(cupsSold)));
@@ -286,11 +416,11 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
     setSaving(true);
     try {
       const payload: Omit<LeaderEvaluationEntry, 'id'> = {
-        date,
+        date: evalDate,
         employee: employee.slice(0, 60),
         employeeCode,
-        shiftLabel,
-        workingHours: workingHours.trim() || '18h - 22h',
+        shiftLabel: evalShift,
+        workingHours: evalHours,
         stage1PreShift,
         stage2Setup,
         stage3Service,
@@ -303,7 +433,8 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
         ...(editingCreatedAt ? { createdAt: editingCreatedAt } : {}),
       };
 
-      await api.saveLeaderEvaluation(payload, editingId || undefined);
+      const targetDocId = editingId || activeEntry?.existing?.id;
+      const savedId = await api.saveLeaderEvaluation(payload, targetDocId);
 
       const hasSheetTarget = Boolean(sheetMeta?.leaderSheetId || sheetMeta?.sheetId);
       const canSyncNow = Boolean(relayUrl && hasSheetTarget && sheetMeta?.autoSync !== false);
@@ -318,9 +449,24 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
       }
 
       toast.success(
-        `${editingId ? 'Đã cập nhật' : 'Đã lưu'} đánh giá ${employee}: ${formatCompliancePct(preview.complianceRate)} (${preview.grade})${syncNote}`,
+        `${targetDocId ? 'Đã cập nhật' : 'Đã chấm'} ca ${employee}: ${formatCompliancePct(preview.complianceRate)} (${preview.grade})${syncNote}`,
       );
-      resetFormKeepShift();
+
+      if (!manualMode && activeEntry) {
+        // Auto-advance to the next unevaluated person on today's schedule
+        const nextPending = rosterMatches.find(m => m.item.key !== activeEntry.item.key && !m.existing);
+        if (nextPending) {
+          setActiveRosterKey(nextPending.item.key);
+          applyEvaluationFields(null);
+        } else {
+          setEditingId(savedId);
+        }
+      } else {
+        setManualMode(false);
+        setEditingId(null);
+        setEditingCreatedAt(undefined);
+        applyEvaluationFields(null);
+      }
     } catch (err) {
       toast.error('Không lưu được đánh giá: ' + ((err as Error)?.message || 'lỗi'));
     } finally {
@@ -329,34 +475,37 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
   };
 
   const handleEdit = (row: LeaderEvaluationEntry) => {
-    setEditingId(row.id);
-    setEditingCreatedAt(row.createdAt);
-    const match = activeStaff.find(
-      s => (row.employeeCode && s.code === row.employeeCode) || s.name.toLowerCase() === row.employee.toLowerCase(),
+    const inCurrentRoster = rosterMatches.find(
+      m => m.existing?.id === row.id || (m.item.date === row.date && m.item.shiftLabel === row.shiftLabel && ((row.employeeCode && m.item.employeeCode === row.employeeCode) || m.item.employee.toLowerCase() === row.employee.toLowerCase())),
     );
-    if (match) {
-      setSelectedStaffCode(match.code);
-      setCustomEmployee('');
+    if (inCurrentRoster && row.date === targetDate) {
+      setManualMode(false);
+      setActiveRosterKey(inCurrentRoster.item.key);
+      applyEvaluationFields(row);
     } else {
-      setSelectedStaffCode(CUSTOM_STAFF_VALUE);
-      setCustomEmployee(row.employee);
+      setManualMode(true);
+      applyEvaluationFields(row);
+      const match = activeStaff.find(
+        s => (row.employeeCode && s.code === row.employeeCode) || s.name.toLowerCase() === row.employee.toLowerCase(),
+      );
+      if (match) {
+        setManualStaffCode(match.code);
+        setManualCustomEmployee('');
+      } else {
+        setManualStaffCode(CUSTOM_STAFF_VALUE);
+        setManualCustomEmployee(row.employee);
+      }
+      setManualDate(row.date || todayIso);
+      setManualShiftLabel(row.shiftLabel || 'Ca tối');
+      setManualWorkingHours(row.workingHours || '18h - 22h');
     }
-    setDate(row.date || todayVietnam());
-    setShiftLabel(row.shiftLabel || 'Ca tối');
-    setWorkingHours(row.workingHours || '18h - 22h');
-    setStage1PreShift(row.stage1PreShift || 'Đúng giờ');
-    setStage2Setup(row.stage2Setup || 'Đạt');
-    setStage3Service(row.stage3Service || 'Đạt');
-    setStage4Closing(row.stage4Closing || 'Đạt');
-    setCupsSold(row.cupsSold === null || row.cupsSold === undefined ? '' : String(row.cupsSold));
-    setNotes(row.notes || '');
     document.getElementById('leader-eval-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleDelete = async (row: LeaderEvaluationEntry) => {
     try {
       await api.deleteLeaderEvaluation(row.id);
-      if (editingId === row.id) resetFormKeepShift();
+      if (editingId === row.id) applyEvaluationFields(null);
       if (relayUrl && (sheetMeta?.leaderSheetId || sheetMeta?.sheetId) && sheetMeta?.autoSync !== false) {
         void runSheetSyncNow(true).catch(() => {});
       }
@@ -519,14 +668,364 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
         ),
       },
     ],
-    [activeStaff, editingId, relayUrl, sheetMeta],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rosterMatches, activeStaff, targetDate, editingId, relayUrl, sheetMeta],
   );
 
   const activeSheetId = sheetMeta?.leaderSheetId || sheetMeta?.sheetId || '';
+  const showQuickRosterForm = !manualMode && Boolean(activeEntry);
 
   return (
     <div className="space-y-4">
-      {/* 1. 4 Leader KPIs + Per-Employee Compliance Strip */}
+      {/* 1. Primary Workflow: Auto-Loaded Today Working Shifts */}
+      <Card id="leader-eval-form">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <UserCheck className="h-4 w-4 text-primary" />
+                  Chấm ca làm hôm nay (tự động từ lịch làm)
+                </CardTitle>
+                {roster.source === 'schedule' && <Badge variant="success">Theo lịch công bố</Badge>}
+                {roster.source === 'registration' && <Badge variant="warning">Theo đơn đăng ký nhân viên</Badge>}
+                {roster.items.length > 0 && (
+                  <Badge variant={allRosterDone ? 'success' : 'secondary'}>
+                    {doneCount}/{roster.items.length} ca đã chấm
+                  </Badge>
+                )}
+              </div>
+              <CardDescription className="capitalize">
+                {formatViDateLabel(targetDate)} ({targetDate}) — chỉ cần chọn thẻ nhân viên làm ca rồi chấm 4 giai đoạn
+              </CardDescription>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={targetDate === yesterdayIso ? 'default' : 'outline'}
+                onClick={() => {
+                  setManualMode(false);
+                  setActiveRosterKey('');
+                  setTargetDate(yesterdayIso);
+                }}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Hôm qua
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={targetDate === todayIso ? 'default' : 'outline'}
+                onClick={() => {
+                  setManualMode(false);
+                  setActiveRosterKey('');
+                  setTargetDate(todayIso);
+                }}
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                Hôm nay
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={manualMode ? 'default' : 'ghost'}
+                onClick={() => {
+                  if (manualMode) {
+                    setManualMode(false);
+                  } else {
+                    setManualMode(true);
+                    setManualDate(targetDate);
+                    applyEvaluationFields(null);
+                  }
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {manualMode ? 'Quay lại lịch hôm nay' : 'Chấm ngoài lịch'}
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-4">
+          {/* Today's Auto-Loaded Employee Cards */}
+          {rosterMatches.length > 0 ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {rosterMatches.map(({ item, existing }) => {
+                  const selected = !manualMode && activeRosterKey === item.key;
+                  const evalSummary = existing
+                    ? {
+                        rate: existing.complianceRate ?? evaluateLeaderShift(existing).complianceRate,
+                        grade: existing.grade || evaluateLeaderShift(existing).grade,
+                      }
+                    : null;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => selectRosterItem(item)}
+                      className={cn(
+                        'flex items-center justify-between gap-2 rounded-xl border p-3 text-left transition-all cursor-pointer',
+                        selected
+                          ? 'border-primary bg-primary/8 ring-2 ring-primary/25 shadow-xs'
+                          : 'bg-background hover:bg-secondary/50',
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm truncate">
+                          {item.employee}
+                          {item.employeeCode && (
+                            <span className="ml-1.5 font-mono text-xs text-muted-foreground">({item.employeeCode})</span>
+                          )}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {item.shiftLabel} · {item.workingHours}
+                        </div>
+                      </div>
+                      {evalSummary ? (
+                        <Badge variant={gradeBadgeVariant(evalSummary.grade)}>
+                          {formatCompliancePct(evalSummary.rate)}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-amber-700 border-amber-500/40 bg-amber-500/10">
+                          Chưa chấm
+                        </Badge>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {allRosterDone && !manualMode && (
+                <div className="rounded-xl border border-emerald-600/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+                  Đã chấm xong toàn bộ {roster.items.length} ca làm trong ngày {targetDate} ✓ — bấm vào từng thẻ phía trên nếu muốn cập nhật lại.
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed bg-muted/25 px-4 py-3 text-xs text-muted-foreground">
+              <span>
+                Chưa có ca làm nào được công bố hoặc nhân viên đăng ký cho ngày {targetDate}
+                {roster.dayIdx > 4 ? ' (Cuối tuần Thứ 7/CN nghỉ)' : ''}.
+              </span>
+              {!manualMode && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setManualMode(true);
+                    setManualDate(targetDate);
+                    applyEvaluationFields(null);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Chấm ngoài lịch
+                </Button>
+              )}
+            </div>
+          )}
+
+          {/* Evaluation Form (Auto-filled identity/date from selected shift card, or optional manual fallback) */}
+          {(showQuickRosterForm || manualMode) && (
+            <form onSubmit={handleSubmit} className="space-y-4 rounded-xl border bg-muted/15 p-3.5 sm:p-4">
+              {showQuickRosterForm && activeEntry ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold">
+                        Đang chấm: {activeEntry.item.employee}
+                        {activeEntry.item.employeeCode ? ` (${activeEntry.item.employeeCode})` : ''}
+                      </span>
+                      <Badge variant="outline">
+                        {activeEntry.item.shiftLabel} · {activeEntry.item.workingHours}
+                      </Badge>
+                      {activeEntry.existing && <Badge variant="warning">Đang sửa phiếu đã chấm</Badge>}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Tự động lấy ngày {activeEntry.item.date} và thông tin ca từ lịch làm việc
+                    </p>
+                  </div>
+                  <Button type="button" size="sm" variant="outline" onClick={fillPerfect}>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Điền nhanh Xuất sắc (100%)
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-3 border-b pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-bold">
+                      {editingId ? 'Sửa phiếu Đánh giá Leader' : 'Chấm bổ sung ngoài lịch'}
+                    </span>
+                    <Button type="button" size="sm" variant="outline" onClick={fillPerfect}>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Điền nhanh Xuất sắc (100%)
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="leader-staff-select">Nhân viên *</Label>
+                      {activeStaff.length > 0 ? (
+                        <div className="space-y-1.5">
+                          <select
+                            id="leader-staff-select"
+                            value={manualStaffCode}
+                            onChange={e => setManualStaffCode(e.target.value)}
+                            className="flex h-10 w-full rounded-xl border border-input bg-background px-3 text-sm"
+                          >
+                            {activeStaff.map(s => (
+                              <option key={s.code} value={s.code}>
+                                {s.name} ({s.code})
+                              </option>
+                            ))}
+                            <option value={CUSTOM_STAFF_VALUE}>Khác (nhập tay tên)…</option>
+                          </select>
+                          {manualStaffCode === CUSTOM_STAFF_VALUE && (
+                            <Input
+                              value={manualCustomEmployee}
+                              onChange={e => setManualCustomEmployee(e.target.value)}
+                              placeholder="Nhập tên nhân viên…"
+                              required
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <Input
+                          id="leader-staff-select"
+                          value={manualCustomEmployee}
+                          onChange={e => setManualCustomEmployee(e.target.value)}
+                          placeholder="VD: Nguyên, Văn…"
+                          required
+                        />
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="leader-eval-date">Ngày làm việc *</Label>
+                      <Input
+                        id="leader-eval-date"
+                        type="date"
+                        value={manualDate}
+                        onChange={e => setManualDate(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label>Ca &amp; Giờ làm việc</Label>
+                      <div className="flex flex-wrap gap-1">
+                        {LEADER_SHIFT_LABELS.map(label => (
+                          <Button
+                            key={label}
+                            type="button"
+                            size="sm"
+                            variant={manualShiftLabel === label ? 'default' : 'outline'}
+                            onClick={() => setManualShiftLabel(label)}
+                          >
+                            {label}
+                          </Button>
+                        ))}
+                      </div>
+                      <Input
+                        value={manualWorkingHours}
+                        onChange={e => setManualWorkingHours(e.target.value)}
+                        placeholder="VD: 18h - 22h"
+                        list="leader-hours-presets"
+                      />
+                      <datalist id="leader-hours-presets">
+                        {LEADER_WORKING_HOURS_PRESETS.map(p => (
+                          <option key={p} value={p} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <StageOptionGroup
+                  title="I. Trước ca (Giờ giấc)"
+                  weightHint="Trọng số 25%"
+                  options={STAGE1_OPTIONS}
+                  value={stage1PreShift}
+                  onChange={setStage1PreShift}
+                  scoreHint={opt => (opt === 'Đúng giờ' ? '100%' : opt === 'Đi muộn có phép' ? '50%' : '0%')}
+                />
+                <StageOptionGroup
+                  title="II. Đầu ca (Setup)"
+                  weightHint="Trọng số 25%"
+                  options={STAGE2_OPTIONS}
+                  value={stage2Setup}
+                  onChange={setStage2Setup}
+                  scoreHint={opt => (opt === 'Đạt' ? '100%' : '0%')}
+                />
+                <StageOptionGroup
+                  title="III. Trong ca (Phục vụ)"
+                  weightHint="Trọng số 25%"
+                  options={STAGE3_OPTIONS}
+                  value={stage3Service}
+                  onChange={setStage3Service}
+                  scoreHint={opt => (opt === 'Tốt' ? '100%' : opt === 'Đạt' ? '80%' : '40%')}
+                />
+                <StageOptionGroup
+                  title="IV. Cuối ca (Báo cáo)"
+                  weightHint="Trọng số 25%"
+                  options={STAGE4_OPTIONS}
+                  value={stage4Closing}
+                  onChange={setStage4Closing}
+                  scoreHint={opt => (opt === 'Đạt' ? '100%' : '0%')}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="space-y-1">
+                  <Label htmlFor="leader-cups-sold">Cốc bán ra (không bắt buộc)</Label>
+                  <Input
+                    id="leader-cups-sold"
+                    type="number"
+                    min={0}
+                    value={cupsSold}
+                    onChange={e => setCupsSold(e.target.value)}
+                    placeholder="Để trống hoặc nhập số cốc"
+                  />
+                </div>
+                <div className="md:col-span-2 space-y-1">
+                  <Label htmlFor="leader-eval-notes">Ghi chú vận hành</Label>
+                  <Textarea
+                    id="leader-eval-notes"
+                    rows={2}
+                    value={notes}
+                    onChange={e => setNotes(e.target.value)}
+                    placeholder="Nhận xét giao tiếp khách, pha chế, vệ sinh, KPI bán hàng hoặc vấn đề cần cải thiện…"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-background px-4 py-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-xs font-medium text-muted-foreground">Tuân thủ:</span>
+                  <span className="text-xl font-bold tabular-nums">{formatCompliancePct(preview.complianceRate)}</span>
+                  <Badge variant={gradeBadgeVariant(preview.grade)} className="text-xs px-3 py-1">
+                    {preview.grade}
+                  </Badge>
+                </div>
+                <Button type="submit" disabled={saving}>
+                  <CheckCircle2 className="h-4 w-4" />
+                  {saving
+                    ? 'Đang lưu & đồng bộ…'
+                    : (editingId || activeEntry?.existing)
+                      ? 'Cập nhật đánh giá & Đồng bộ Sheet'
+                      : 'Lưu đánh giá & Đồng bộ Sheet'}
+                </Button>
+              </div>
+            </form>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 2. 4 Leader KPIs + Per-Employee Compliance Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard title="Tổng số ca đánh giá" value={`${summary.totalShifts} ca`} icon={<ClipboardCheck />} />
         <KpiCard
@@ -568,220 +1067,6 @@ export function LeaderEvalPanel({ api, staff, relayUrl, webhookSecret }: LeaderE
           </CardContent>
         </Card>
       )}
-
-      {/* 2. Fast 1-Click Leader Evaluation Form */}
-      <Card id="leader-eval-form">
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <CheckCircle2 className="h-4 w-4 text-primary" />
-                  Phiếu Đánh giá Ca — Leader (4 giai đoạn)
-                </CardTitle>
-                {editingId && <Badge variant="warning">Đang sửa phiếu</Badge>}
-              </div>
-              <CardDescription>
-                Chấm nhanh theo mẫu Quản lý nhân sự Mê Đá — tự tính % tuân thủ, xếp loại &amp; đồng bộ Google Sheet
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" size="sm" variant="outline" onClick={fillPerfect}>
-                <Sparkles className="h-3.5 w-3.5" />
-                Điền nhanh Xuất sắc (100%)
-              </Button>
-              {editingId && (
-                <Button type="button" size="sm" variant="ghost" onClick={resetFormKeepShift}>
-                  Hủy sửa
-                </Button>
-              )}
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div className="space-y-1">
-                <Label htmlFor="leader-staff-select">Nhân viên *</Label>
-                {activeStaff.length > 0 ? (
-                  <div className="space-y-1.5">
-                    <select
-                      id="leader-staff-select"
-                      value={selectedStaffCode}
-                      onChange={e => setSelectedStaffCode(e.target.value)}
-                      className="flex h-10 w-full rounded-xl border border-input bg-background px-3 text-sm"
-                    >
-                      {activeStaff.map(s => (
-                        <option key={s.code} value={s.code}>
-                          {s.name} ({s.code})
-                        </option>
-                      ))}
-                      <option value={CUSTOM_STAFF_VALUE}>Khác (nhập tay tên)…</option>
-                    </select>
-                    {selectedStaffCode === CUSTOM_STAFF_VALUE && (
-                      <Input
-                        value={customEmployee}
-                        onChange={e => setCustomEmployee(e.target.value)}
-                        placeholder="Nhập tên nhân viên…"
-                        required
-                      />
-                    )}
-                  </div>
-                ) : (
-                  <Input
-                    id="leader-staff-select"
-                    value={customEmployee}
-                    onChange={e => setCustomEmployee(e.target.value)}
-                    placeholder="VD: Nguyên, Văn…"
-                    required
-                  />
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <Label htmlFor="leader-eval-date">Ngày làm việc *</Label>
-                <Input
-                  id="leader-eval-date"
-                  type="date"
-                  value={date}
-                  onChange={e => setDate(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div className="space-y-1">
-                <Label htmlFor="leader-cups-sold">Cốc bán ra (nếu có)</Label>
-                <Input
-                  id="leader-cups-sold"
-                  type="number"
-                  min={0}
-                  value={cupsSold}
-                  onChange={e => setCupsSold(e.target.value)}
-                  placeholder="Để trống hoặc nhập số cốc"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label>Ca làm việc</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {LEADER_SHIFT_LABELS.map(label => (
-                    <Button
-                      key={label}
-                      type="button"
-                      size="sm"
-                      variant={shiftLabel === label ? 'default' : 'outline'}
-                      onClick={() => setShiftLabel(label)}
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="leader-working-hours">Giờ làm việc</Label>
-                <div className="flex flex-col gap-1.5">
-                  <Input
-                    id="leader-working-hours"
-                    value={workingHours}
-                    onChange={e => setWorkingHours(e.target.value)}
-                    placeholder="VD: 18h - 22h"
-                  />
-                  <div className="flex flex-wrap gap-1">
-                    {LEADER_WORKING_HOURS_PRESETS.map(preset => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setWorkingHours(preset)}
-                        className={cn(
-                          'rounded-md border px-2 py-0.5 text-[11px] cursor-pointer transition-colors',
-                          workingHours === preset
-                            ? 'border-primary bg-primary/10 text-primary font-medium'
-                            : 'border-border text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <StageOptionGroup
-                title="I. Trước ca (Giờ giấc)"
-                weightHint="Trọng số 25%"
-                options={STAGE1_OPTIONS}
-                value={stage1PreShift}
-                onChange={setStage1PreShift}
-                scoreHint={opt => (opt === 'Đúng giờ' ? '100%' : opt === 'Đi muộn có phép' ? '50%' : '0%')}
-              />
-              <StageOptionGroup
-                title="II. Đầu ca (Setup)"
-                weightHint="Trọng số 25%"
-                options={STAGE2_OPTIONS}
-                value={stage2Setup}
-                onChange={setStage2Setup}
-                scoreHint={opt => (opt === 'Đạt' ? '100%' : '0%')}
-              />
-              <StageOptionGroup
-                title="III. Trong ca (Phục vụ)"
-                weightHint="Trọng số 25%"
-                options={STAGE3_OPTIONS}
-                value={stage3Service}
-                onChange={setStage3Service}
-                scoreHint={opt => (opt === 'Tốt' ? '100%' : opt === 'Đạt' ? '80%' : '40%')}
-              />
-              <StageOptionGroup
-                title="IV. Cuối ca (Báo cáo)"
-                weightHint="Trọng số 25%"
-                options={STAGE4_OPTIONS}
-                value={stage4Closing}
-                onChange={setStage4Closing}
-                scoreHint={opt => (opt === 'Đạt' ? '100%' : '0%')}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/40 px-4 py-3">
-              <div className="flex items-center gap-3">
-                <span className="text-xs font-medium text-muted-foreground">Tỷ lệ tuân thủ dự kiến:</span>
-                <span className="text-xl font-bold tabular-nums">{formatCompliancePct(preview.complianceRate)}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">Xếp loại ca:</span>
-                <Badge variant={gradeBadgeVariant(preview.grade)} className="text-xs px-3 py-1">
-                  {preview.grade}
-                </Badge>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="leader-eval-notes">Ghi chú vận hành</Label>
-              <Textarea
-                id="leader-eval-notes"
-                rows={2}
-                value={notes}
-                onChange={e => setNotes(e.target.value)}
-                placeholder="Nhận xét giao tiếp khách, pha chế, vệ sinh, KPI bán hàng hoặc vấn đề cần cải thiện…"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button type="submit" disabled={saving}>
-                <CheckCircle2 className="h-4 w-4" />
-                {saving
-                  ? 'Đang lưu & đồng bộ…'
-                  : editingId
-                    ? 'Cập nhật đánh giá & Đồng bộ Sheet'
-                    : 'Lưu đánh giá & Đồng bộ Sheet'}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
 
       {/* 3. Sync Sheet & CSV Card */}
       <Card>

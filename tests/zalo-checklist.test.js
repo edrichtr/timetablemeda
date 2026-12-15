@@ -60,6 +60,8 @@ import {
   formatCompliancePct,
   leaderEvalToSheetRow,
   summarizeLeaderEvaluations,
+  buildDailyShiftRoster,
+  findMatchingEvaluation,
 } from '../js/leader-evaluation.js';
 import { monthRange, performanceSummaryRows } from '../js/workforce-report.js';
 import {
@@ -1310,4 +1312,95 @@ test('Leader shift evaluation reproduces Google Sheet HieuSuat_HangNgay formula/
   } finally {
     Object.assign(globalThis, saved);
   }
+});
+
+test('buildDailyShiftRoster auto-loads today staff shifts from published schedule or registrations', () => {
+  const staff = [
+    { code: 'NV01', name: 'Nguyên', active: true },
+    { code: 'NV02', name: 'Văn', active: true },
+  ];
+
+  // 1. Published schedule for week 2026-12-14 -> Tuesday 2026-12-15 (dayIdx = 1)
+  const schedule = {
+    week: '2026-12-14',
+    cells: {
+      '1C': ['Nguyên (NV01)'],
+      '1T1': ['Văn'],
+      '1T2': ['Văn'],
+      '2T1': [{ name: 'Nguyên', employeeCode: 'NV01' }],
+    },
+  };
+  const rSched = buildDailyShiftRoster({
+    date: '2026-12-15',
+    configWeek: '2026-12-14',
+    schedule,
+    registrations: [],
+    staff,
+  });
+  assert.equal(rSched.source, 'schedule');
+  assert.equal(rSched.items.length, 2);
+  assert.deepEqual(rSched.items[0], {
+    key: '2026-12-15|NV01|Ca chiều',
+    date: '2026-12-15',
+    employee: 'Nguyên',
+    employeeCode: 'NV01',
+    shiftLabel: 'Ca chiều',
+    workingHours: '14h - 16h',
+    shiftCodes: ['C'],
+  });
+  assert.deepEqual(rSched.items[1], {
+    key: '2026-12-15|NV02|Ca tối',
+    date: '2026-12-15',
+    employee: 'Văn',
+    employeeCode: 'NV02',
+    shiftLabel: 'Ca tối',
+    workingHours: '18h - 22h',
+    shiftCodes: ['T1', 'T2'],
+  });
+
+  // Wednesday 2026-12-16 has only T1 for Nguyên -> 18h - 20h
+  const rWed = buildDailyShiftRoster({
+    date: '2026-12-16',
+    configWeek: '2026-12-14',
+    schedule,
+    registrations: [],
+    staff,
+  });
+  assert.equal(rWed.items[0].workingHours, '18h - 20h');
+
+  // 2. Fallback to employee registrations when schedule is unpublished
+  const regs = [
+    { week: '2026-12-14', name: 'Nguyên', employeeCode: 'NV01', slots: { '1T1': true, '1T2': true } },
+    { week: '2026-12-14', name: 'Văn', slots: { '1C': true, '1T2': true } },
+  ];
+  const rReg = buildDailyShiftRoster({
+    date: '2026-12-15',
+    configWeek: '2026-12-14',
+    schedule: null,
+    registrations: regs,
+    staff,
+  });
+  assert.equal(rReg.source, 'registration');
+  assert.equal(rReg.items.length, 3);
+  assert.equal(rReg.items.find(i => i.employee === 'Nguyên').workingHours, '18h - 22h');
+  assert.equal(rReg.items.find(i => i.employee === 'Văn' && i.shiftLabel === 'Ca tối').workingHours, '20h - 22h');
+
+  // 3. Weekend returns empty cleanly
+  const rSat = buildDailyShiftRoster({
+    date: '2026-12-19',
+    configWeek: '2026-12-14',
+    schedule,
+    registrations: regs,
+    staff,
+  });
+  assert.equal(rSat.source, 'none');
+  assert.equal(rSat.items.length, 0);
+
+  // 4. findMatchingEvaluation matches by code or name + date + shiftLabel
+  const matched = findMatchingEvaluation(
+    [{ id: 'e1', date: '2026-12-15', employee: 'Văn', employeeCode: 'NV02', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Đúng giờ', stage2Setup: 'Đạt', stage3Service: 'Tốt', stage4Closing: 'Đạt' }],
+    rSched.items[1],
+  );
+  assert.equal(matched?.id, 'e1');
+  assert.equal(findMatchingEvaluation([], rSched.items[0]), null);
 });

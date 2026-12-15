@@ -1818,7 +1818,9 @@ var MedaAutomation = (() => {
     STAGE2_OPTIONS: () => STAGE2_OPTIONS,
     STAGE3_OPTIONS: () => STAGE3_OPTIONS,
     STAGE4_OPTIONS: () => STAGE4_OPTIONS,
+    buildDailyShiftRoster: () => buildDailyShiftRoster,
     evaluateLeaderShift: () => evaluateLeaderShift,
+    findMatchingEvaluation: () => findMatchingEvaluation,
     formatCompliancePct: () => formatCompliancePct,
     leaderEvalToSheetRow: () => leaderEvalToSheetRow,
     summarizeLeaderEvaluations: () => summarizeLeaderEvaluations
@@ -1905,7 +1907,131 @@ var MedaAutomation = (() => {
     })).sort((a, b) => a.employee.localeCompare(b.employee, "vi"));
     return { totalShifts, onTimeRate, totalCups, excellentCount, byEmployee };
   }
-  var LEADER_SHIFT_LABELS, LEADER_WORKING_HOURS_PRESETS, STAGE1_OPTIONS, STAGE2_OPTIONS, STAGE3_OPTIONS, STAGE4_OPTIONS, LEADER_EVAL_HEADERS, fmtVn2;
+  function mondayOfIsoDate(dateStr) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return null;
+    const utc = Date.parse(dateStr + "T00:00:00Z");
+    if (!Number.isFinite(utc)) return null;
+    const dayIdx = (new Date(utc).getUTCDay() + 6) % 7;
+    const monday = new Date(utc - dayIdx * DAY_MS).toISOString().slice(0, 10);
+    return { monday, dayIdx };
+  }
+  function resolvePersonIdentity(rawName, rawCode, staff = []) {
+    let name = String(rawName || "").trim();
+    let code = String(rawCode || "").trim().toUpperCase();
+    const paren = name.match(/^(.+?)\s*\(([A-Z0-9][A-Z0-9_-]{0,23})\)$/i);
+    if (paren) {
+      name = paren[1].trim();
+      if (!code) code = paren[2].toUpperCase();
+    }
+    const byCode = code ? staff.find((s) => String(s.code || "").toUpperCase() === code) : null;
+    if (byCode) return { employee: byCode.name || name || byCode.code, employeeCode: byCode.code };
+    const targetNorm = normName(name);
+    if (targetNorm) {
+      const matches = staff.filter((s) => normName(s.name) === targetNorm);
+      if (matches.length === 1) {
+        return { employee: matches[0].name || name, employeeCode: matches[0].code || code };
+      }
+    }
+    return { employee: name, employeeCode: code };
+  }
+  function buildDailyShiftRoster({ date, configWeek, schedule, registrations = [], staff = [] } = {}) {
+    const parsed = mondayOfIsoDate(date);
+    if (!parsed || parsed.dayIdx < 0 || parsed.dayIdx > 4) {
+      return { date: String(date || ""), week: parsed?.monday || "", dayIdx: parsed?.dayIdx ?? -1, source: "none", items: [] };
+    }
+    const { monday: weekStr, dayIdx } = parsed;
+    const slots = ["C", "T1", "T2"];
+    const perEmployee = /* @__PURE__ */ new Map();
+    const addPersonSlot = (person, code) => {
+      if (!person.employee && !person.employeeCode) return;
+      const empKey = person.employeeCode || normName(person.employee);
+      if (!empKey) return;
+      let bucket = perEmployee.get(empKey);
+      if (!bucket) {
+        bucket = { employee: person.employee, employeeCode: person.employeeCode, codes: /* @__PURE__ */ new Set() };
+        perEmployee.set(empKey, bucket);
+      }
+      if (!bucket.employee && person.employee) bucket.employee = person.employee;
+      if (!bucket.employeeCode && person.employeeCode) bucket.employeeCode = person.employeeCode;
+      bucket.codes.add(code);
+    };
+    let source = "none";
+    if (schedule?.week === weekStr && schedule?.cells) {
+      let anySchedule = false;
+      for (const code of slots) {
+        const list = schedule.cells[dayIdx + code];
+        if (!Array.isArray(list) || !list.length) continue;
+        anySchedule = true;
+        for (const raw of list) {
+          const identity = typeof raw === "string" ? resolvePersonIdentity(raw, "", staff) : resolvePersonIdentity(raw?.name, raw?.employeeCode, staff);
+          addPersonSlot(identity, code);
+        }
+      }
+      if (anySchedule) source = "schedule";
+    }
+    if (source === "none" && Array.isArray(registrations) && registrations.length > 0 && (!configWeek || configWeek === weekStr)) {
+      let anyReg = false;
+      for (const reg of registrations) {
+        if (reg?.week && reg.week !== weekStr) continue;
+        const identity = resolvePersonIdentity(reg?.name, reg?.employeeCode, staff);
+        for (const code of slots) {
+          if (reg?.slots?.[dayIdx + code] === true) {
+            anyReg = true;
+            addPersonSlot(identity, code);
+          }
+        }
+      }
+      if (anyReg) source = "registration";
+    }
+    const items = [];
+    for (const [empKey, bucket] of perEmployee.entries()) {
+      if (bucket.codes.has("C")) {
+        items.push({
+          key: `${date}|${empKey}|Ca chi\u1EC1u`,
+          date,
+          employee: bucket.employee,
+          employeeCode: bucket.employeeCode,
+          shiftLabel: "Ca chi\u1EC1u",
+          workingHours: "14h - 16h",
+          shiftCodes: ["C"]
+        });
+      }
+      const hasT1 = bucket.codes.has("T1");
+      const hasT2 = bucket.codes.has("T2");
+      if (hasT1 || hasT2) {
+        const shiftCodes = hasT1 && hasT2 ? ["T1", "T2"] : hasT1 ? ["T1"] : ["T2"];
+        const workingHours = hasT1 && hasT2 ? "18h - 22h" : hasT1 ? "18h - 20h" : "20h - 22h";
+        items.push({
+          key: `${date}|${empKey}|Ca t\u1ED1i`,
+          date,
+          employee: bucket.employee,
+          employeeCode: bucket.employeeCode,
+          shiftLabel: "Ca t\u1ED1i",
+          workingHours,
+          shiftCodes
+        });
+      }
+    }
+    const shiftOrder = { "Ca s\xE1ng": 0, "Ca chi\u1EC1u": 1, "Ca t\u1ED1i": 2 };
+    items.sort((a, b) => {
+      const diff = (shiftOrder[a.shiftLabel] ?? 9) - (shiftOrder[b.shiftLabel] ?? 9);
+      if (diff !== 0) return diff;
+      return a.employee.localeCompare(b.employee, "vi");
+    });
+    return { date, week: weekStr, dayIdx, source, items };
+  }
+  function findMatchingEvaluation(evaluations = [], item) {
+    if (!item || !Array.isArray(evaluations)) return null;
+    const itemCode = String(item.employeeCode || "").trim().toUpperCase();
+    const itemNorm = normName(item.employee);
+    return evaluations.find((e) => {
+      if (e.date !== item.date || e.shiftLabel !== item.shiftLabel) return false;
+      const evalCode = String(e.employeeCode || "").trim().toUpperCase();
+      if (itemCode && evalCode) return evalCode === itemCode;
+      return Boolean(itemNorm && normName(e.employee) === itemNorm);
+    }) || null;
+  }
+  var LEADER_SHIFT_LABELS, LEADER_WORKING_HOURS_PRESETS, STAGE1_OPTIONS, STAGE2_OPTIONS, STAGE3_OPTIONS, STAGE4_OPTIONS, LEADER_EVAL_HEADERS, fmtVn2, DAY_MS, normName;
   var init_leader_evaluation = __esm({
     "js/leader-evaluation.js"() {
       init_constants();
@@ -1934,6 +2060,8 @@ var MedaAutomation = (() => {
         "C\u1EADp nh\u1EADt l\xFAc (VN)"
       ];
       fmtVn2 = (ms) => Number.isFinite(ms) ? new Date(ms).toLocaleString("vi-VN", { timeZone: TIMEZONE }) : "";
+      DAY_MS = 864e5;
+      normName = (value) => String(value || "").trim().normalize("NFC").replace(/\p{Diacritic}/gu, "").replace(/[đĐ]/g, "d").replace(/\s+/g, " ").toLowerCase();
     }
   });
 

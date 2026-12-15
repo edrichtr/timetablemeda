@@ -585,6 +585,9 @@ export function AdminShell() {
           {api && section === 'leader' && (
             <LeaderEvalPanel
               api={api}
+              config={config}
+              schedule={schedule}
+              registrations={registrations}
               staff={staff}
               relayUrl={safeWebhookUrl(zaloOps.webhookUrl) || safeWebhookUrl(zaloPublic.relayUrl) || ''}
               webhookSecret={zaloOps.webhookSecret}
