@@ -5,6 +5,7 @@ const { checklistResponderUrl } = require('../js/checklist-form-url.js');
 const { syncCurrentPublications, reviewRegistrationDeadline, reviewMissingChecklists } = require('../functions/workforce');
 const { messageRef, buildZaloEventMessage, splitMessage, deliverMessage, deliverPending } = require('../functions/zalo');
 const { DAU_CA_HEADERS, CUOI_CA_HEADERS, PERFORMANCE_HEADERS, submissionToDauCaRow, submissionToCuoiCaRow, performanceToSheetRow, parseSheetId } = require('../js/sheets-export.js');
+const { LEADER_EVAL_HEADERS, leaderEvalToSheetRow } = require('../js/leader-evaluation.js');
 const { monthRange, performanceSummaryRows } = require('../js/workforce-report.js');
 
 const PROJECT = 'lichlammeda';
@@ -30,7 +31,7 @@ const SHEET_KEYS = {
   lastError: 'MEDA_SHEET_LAST_ERROR',
   title: 'MEDA_SHEET_TITLE',
 };
-const SHEET_TAB_NAMES = ['Checklist_DauCa', 'Checklist_CuoiCa_KiemKe', 'DanhGia_HieuSuat'];
+const SHEET_TAB_NAMES = ['Checklist_DauCa', 'Checklist_CuoiCa_KiemKe', 'DanhGia_HieuSuat', 'DanhGia_Leader'];
 const FIELDS = {
   employee: ['EMPLOYEE_ITEM_ID', ['Mã nhân viên', 'Tên nhân viên', 'Họ tên nhân viên', 'Họ và tên nhân viên',
     'Họ và tên', 'Họ tên', 'Nhân viên thực hiện', 'Người thực hiện', 'Người kiểm kê']],
@@ -608,12 +609,37 @@ function ensureAllMedaSheets(spreadsheet, {
   dauCaHeaders = DAU_CA_HEADERS,
   cuoiCaHeaders = CUOI_CA_HEADERS,
   performanceHeaders = PERFORMANCE_HEADERS,
+  leaderHeaders = LEADER_EVAL_HEADERS,
 } = {}) {
   return {
     dauCaSheet: ensureSheet(spreadsheet, 'Checklist_DauCa', dauCaHeaders),
     cuoiCaSheet: ensureSheet(spreadsheet, 'Checklist_CuoiCa_KiemKe', cuoiCaHeaders),
     perfSheet: ensureSheet(spreadsheet, 'DanhGia_HieuSuat', performanceHeaders),
+    leaderSheet: ensureSheet(spreadsheet, 'DanhGia_Leader', leaderHeaders),
   };
+}
+
+function replaceSheetBodyRows(sheet, headers, rows) {
+  const width = headers.length;
+  const lastRow = sheet.getLastRow();
+  const fitted = (Array.isArray(rows) ? rows : []).map(r => fitSheetRow(r, width));
+  if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, width).clearContent();
+  if (fitted.length) sheet.getRange(2, 1, fitted.length, width).setValues(fitted);
+  return fitted.length;
+}
+
+function fetchLeaderEvalSheetRowsSync() {
+  const docs = fsRunQuerySync({
+    from: [{ collectionId: 'meda_leader_evaluations' }],
+    limit: 400,
+  });
+  docs.sort((a, b) => {
+    const da = String(a.data?.date || '');
+    const db = String(b.data?.date || '');
+    if (da !== db) return da.localeCompare(db);
+    return (Number(a.data?.createdAt) || 0) - (Number(b.data?.createdAt) || 0);
+  });
+  return docs.map(d => leaderEvalToSheetRow({ ...d.data, id: d.id }));
 }
 
 function appendUniqueRows(sheet, headers, rows) {
@@ -1301,15 +1327,19 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
   const dauCaHeaders = opts.dauCaHeaders || DAU_CA_HEADERS;
   const cuoiCaHeaders = opts.cuoiCaHeaders || CUOI_CA_HEADERS;
   const performanceHeaders = opts.performanceHeaders || PERFORMANCE_HEADERS;
-  const { dauCaSheet, cuoiCaSheet, perfSheet } = ensureAllMedaSheets(spreadsheet, {
+  const leaderHeaders = opts.leaderHeaders || LEADER_EVAL_HEADERS;
+  const { dauCaSheet, cuoiCaSheet, perfSheet, leaderSheet } = ensureAllMedaSheets(spreadsheet, {
     dauCaHeaders,
     cuoiCaHeaders,
     performanceHeaders,
+    leaderHeaders,
   });
 
   let dauCaAdded = 0;
   let cuoiCaAdded = 0;
   let perfCount = 0;
+  let leaderCount = 0;
+  let leaderRows = null;
 
   const prevCursorSheetId = props.getProperty(SHEET_KEYS.cursorSheetId) || '';
   let cursor = (opts.forceFullBackfill || prevCursorSheetId !== sheetId)
@@ -1382,8 +1412,31 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
     }
   }
 
+  try {
+    leaderRows = fetchLeaderEvalSheetRowsSync();
+    leaderCount = replaceSheetBodyRows(leaderSheet, leaderHeaders, leaderRows);
+  } catch (leaderErr) {
+    console.warn('Sheet leader sync:', leaderErr?.message || leaderErr);
+  }
+
   const added = dauCaAdded + cuoiCaAdded;
   const sheetTitle = typeof spreadsheet.getName === 'function' ? String(spreadsheet.getName() || '') : '';
+  const extraLeaderSheetId = parseSheetId(sheetsOps?.leaderSheetId || '');
+  let leaderSheetTitle = '';
+  let leaderSheetErr = '';
+  if (extraLeaderSheetId && extraLeaderSheetId !== sheetId) {
+    try {
+      const extraBook = openSpreadsheetOrError(extraLeaderSheetId);
+      leaderSheetTitle = typeof extraBook.getName === 'function' ? String(extraBook.getName() || '') : '';
+      const extraTab = ensureSheet(extraBook, 'DanhGia_Leader', leaderHeaders);
+      if (leaderRows !== null) {
+        leaderCount = replaceSheetBodyRows(extraTab, leaderHeaders, leaderRows);
+      }
+    } catch (err) {
+      leaderSheetErr = String(err?.message || err || 'Không mở được Sheet Leader.').slice(0, 300);
+    }
+  }
+
   const hasPrevSync = Boolean(sheetsOps?.lastSyncedAt);
   const persistCount = (added > 0 || opts.forceManual) ? added : (Number(sheetsOps?.lastSyncedCount) || 0);
   props.setProperties({
@@ -1391,7 +1444,7 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
     [SHEET_KEYS.autoSync]: String(autoSync),
     [SHEET_KEYS.lastSyncAt]: String(now),
     [SHEET_KEYS.lastSyncCount]: String(persistCount),
-    [SHEET_KEYS.lastError]: '',
+    [SHEET_KEYS.lastError]: leaderSheetErr,
     [SHEET_KEYS.title]: sheetTitle,
   });
 
@@ -1399,8 +1452,11 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
     opts.forceManual ||
     added > 0 ||
     perfCount > 0 ||
-    Boolean(sheetsOps?.lastSyncError) ||
+    leaderCount > 0 ||
+    leaderSheetErr !== (sheetsOps?.lastSyncError || '') ||
+    Boolean(sheetsOps?.lastSyncError && !leaderSheetErr) ||
     sheetTitle !== (sheetsOps?.sheetTitle || '') ||
+    leaderSheetTitle !== (sheetsOps?.leaderSheetTitle || '') ||
     typeof opts.autoSyncOverride === 'boolean' ||
     !hasPrevSync
   ) {
@@ -1409,9 +1465,10 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
         sheetId,
         autoSync,
         sheetTitle,
+        ...(extraLeaderSheetId ? { leaderSheetTitle } : {}),
         lastSyncedAt: now,
         lastSyncedCount: persistCount,
-        lastSyncError: '',
+        lastSyncError: leaderSheetErr,
       });
     } catch { /* metadata best-effort */ }
   }
@@ -1422,6 +1479,27 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
     } catch { /* non-fatal */ }
   }
 
+  if (leaderSheetErr) {
+    return {
+      ok: false,
+      status: 400,
+      data: {
+        added,
+        dauCaAdded,
+        cuoiCaAdded,
+        perfCount,
+        leaderCount,
+        sheetTitle,
+        leaderSheetTitle,
+        autoSync,
+        tabNames: SHEET_TAB_NAMES,
+        syncedAt: now,
+      },
+      added,
+      error: leaderSheetErr,
+    };
+  }
+
   return {
     ok: true,
     status: 200,
@@ -1430,7 +1508,9 @@ function _syncSpreadsheetUnlocked(props, opts = {}) {
       dauCaAdded,
       cuoiCaAdded,
       perfCount,
+      leaderCount,
       sheetTitle,
+      leaderSheetTitle,
       autoSync,
       tabNames: SHEET_TAB_NAMES,
       syncedAt: now,

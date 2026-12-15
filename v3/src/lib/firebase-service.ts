@@ -62,6 +62,7 @@ import {
 import { ChecklistTemplate } from './checklist-templates';
 import { cleanRegistration, RegistrationRecord, ScheduleAssignment } from './scheduling';
 import { ChecklistSubmission, StaffMember } from './workforce-report';
+import type { LeaderEvaluationEntry } from './leader-evaluation';
 import { ZaloOperationsConfig, ZaloPublicConfig, ZaloQueueEntry } from './zalo-flow';
 
 export type AppMode = 'employee' | 'admin';
@@ -73,6 +74,8 @@ export interface PublicStaffMember {
 
 export interface SheetsConfig {
   sheetId?: string;
+  leaderSheetId?: string;
+  leaderSheetTitle?: string;
   autoSync?: boolean;
   sheetTitle?: string;
   lastSyncedAt?: number;
@@ -525,6 +528,34 @@ export function createFirebaseClient(mode: AppMode) {
       listen<DocumentSnapshot>(doc(db, 'meda_operations', 'sheets'), s => next((s.data() as SheetsConfig) || null), error),
     saveSheetsConfig: (config: SheetsConfig) =>
       setDoc(doc(db, 'meda_operations', 'sheets'), { ...config, updatedAt: Date.now() }),
+    watchLeaderEvaluations: (next: (items: LeaderEvaluationEntry[]) => void, error?: (err: Error) => void) =>
+      listen<{ docs: DocumentSnapshot[] }>(
+        query(collection(db, 'meda_leader_evaluations'), limit(300)),
+        snap =>
+          next(
+            snap.docs
+              .map(d => ({ ...(d.data() as Omit<LeaderEvaluationEntry, 'id'>), id: d.id }))
+              .sort((a, b) => {
+                const byDate = String(b.date || '').localeCompare(String(a.date || ''));
+                if (byDate !== 0) return byDate;
+                return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
+              }),
+          ),
+        error,
+      ),
+    async saveLeaderEvaluation(entry: Omit<LeaderEvaluationEntry, 'id'>, existingId?: string) {
+      const now = Date.now();
+      const targetRef = existingId
+        ? doc(db, 'meda_leader_evaluations', existingId)
+        : doc(collection(db, 'meda_leader_evaluations'));
+      await setDoc(targetRef, {
+        ...entry,
+        createdAt: typeof entry.createdAt === 'number' && Number.isFinite(entry.createdAt) ? entry.createdAt : now,
+        updatedAt: now,
+      });
+      return targetRef.id;
+    },
+    deleteLeaderEvaluation: (id: string) => deleteDoc(doc(db, 'meda_leader_evaluations', id)),
     watchZaloPublic: (next: (data: Partial<ZaloPublicConfig> | null) => void, error?: (err: Error) => void) =>
       listen<DocumentSnapshot>(stateDoc('zaloPublic'), s => next((s.data() as Partial<ZaloPublicConfig>) || null), error, { allowCache: true }),
     saveZaloPublic: (config: ZaloPublicConfig) =>

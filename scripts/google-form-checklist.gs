@@ -1611,7 +1611,9 @@ var MedaAutomation = (() => {
       dauCaAdded: Number(json.data?.dauCaAdded ?? 0),
       cuoiCaAdded: Number(json.data?.cuoiCaAdded ?? 0),
       perfCount: Number(json.data?.perfCount ?? fallbackPerfCount),
+      leaderCount: Number(json.data?.leaderCount ?? 0),
       sheetTitle: String(json.data?.sheetTitle || ""),
+      leaderSheetTitle: String(json.data?.leaderSheetTitle || ""),
       tabNames: Array.isArray(json.data?.tabNames) ? json.data.tabNames : [],
       skipped: Boolean(json.data?.skipped),
       reason: String(json.data?.reason || "")
@@ -1673,7 +1675,9 @@ var MedaAutomation = (() => {
       dauCaAdded: 0,
       cuoiCaAdded: 0,
       perfCount: 0,
+      leaderCount: 0,
       sheetTitle: "",
+      leaderSheetTitle: "",
       tabNames: [],
       skipped: true,
       error: ""
@@ -1801,6 +1805,135 @@ var MedaAutomation = (() => {
         }[sub.status] || "\u0110\xE3 n\u1ED9p";
       };
       sheetUrlFromId = (id) => id ? "https://docs.google.com/spreadsheets/d/" + id + "/edit" : "";
+    }
+  });
+
+  // js/leader-evaluation.js
+  var leader_evaluation_exports = {};
+  __export(leader_evaluation_exports, {
+    LEADER_EVAL_HEADERS: () => LEADER_EVAL_HEADERS,
+    LEADER_SHIFT_LABELS: () => LEADER_SHIFT_LABELS,
+    LEADER_WORKING_HOURS_PRESETS: () => LEADER_WORKING_HOURS_PRESETS,
+    STAGE1_OPTIONS: () => STAGE1_OPTIONS,
+    STAGE2_OPTIONS: () => STAGE2_OPTIONS,
+    STAGE3_OPTIONS: () => STAGE3_OPTIONS,
+    STAGE4_OPTIONS: () => STAGE4_OPTIONS,
+    evaluateLeaderShift: () => evaluateLeaderShift,
+    formatCompliancePct: () => formatCompliancePct,
+    leaderEvalToSheetRow: () => leaderEvalToSheetRow,
+    summarizeLeaderEvaluations: () => summarizeLeaderEvaluations
+  });
+  function evaluateLeaderShift({ stage1PreShift, stage2Setup, stage3Service, stage4Closing } = {}) {
+    const s1 = stage1PreShift === "\u0110\xFAng gi\u1EDD" ? 1 : stage1PreShift === "\u0110i mu\u1ED9n c\xF3 ph\xE9p" ? 0.5 : 0;
+    const s2 = stage2Setup === "\u0110\u1EA1t" ? 1 : 0;
+    const s3 = stage3Service === "T\u1ED1t" ? 1 : stage3Service === "\u0110\u1EA1t" ? 0.8 : 0.4;
+    const s4 = stage4Closing === "\u0110\u1EA1t" ? 1 : 0;
+    const complianceRate = Math.round((s1 + s2 + s3 + s4) / 4 * 1e3) / 10;
+    const grade = complianceRate >= 90 ? "Xu\u1EA5t s\u1EAFc" : complianceRate >= 75 ? "\u0110\u1EA1t chu\u1EA9n" : "C\u1EA7n nh\u1EAFc nh\u1EDF";
+    return { complianceRate, grade };
+  }
+  function formatCompliancePct(rate) {
+    if (!Number.isFinite(Number(rate))) return "0,0%";
+    return Number(rate).toFixed(1).replace(".", ",") + "%";
+  }
+  function leaderEvalToSheetRow(entry = {}) {
+    const evalRes = evaluateLeaderShift(entry);
+    const rate = Number.isFinite(Number(entry.complianceRate)) ? Number(entry.complianceRate) : evalRes.complianceRate;
+    const grade = entry.grade || evalRes.grade;
+    const rawCups = entry.cupsSold;
+    const cupsCell = rawCups === null || rawCups === void 0 || rawCups === "" || !Number.isFinite(Number(rawCups)) ? "" : Number(rawCups);
+    return [
+      entry.id || "",
+      entry.date || "",
+      entry.employee || "",
+      entry.employeeCode || "",
+      entry.shiftLabel || "",
+      entry.workingHours || "",
+      entry.stage1PreShift || "",
+      entry.stage2Setup || "",
+      entry.stage3Service || "",
+      entry.stage4Closing || "",
+      cupsCell,
+      formatCompliancePct(rate),
+      grade,
+      entry.notes || "",
+      entry.evaluator || "",
+      fmtVn2(Number(entry.updatedAt ?? entry.createdAt))
+    ];
+  }
+  function summarizeLeaderEvaluations(entries = []) {
+    const list = Array.isArray(entries) ? entries : [];
+    const totalShifts = list.length;
+    let onTimeCount = 0;
+    let totalCups = 0;
+    let excellentCount = 0;
+    const empMap = /* @__PURE__ */ new Map();
+    for (const item of list) {
+      const evalRes = evaluateLeaderShift(item);
+      const rate = Number.isFinite(Number(item.complianceRate)) ? Number(item.complianceRate) : evalRes.complianceRate;
+      const grade = item.grade || evalRes.grade;
+      if (item.stage1PreShift === "\u0110\xFAng gi\u1EDD") onTimeCount++;
+      if (grade === "Xu\u1EA5t s\u1EAFc") excellentCount++;
+      const cups = Number(item.cupsSold);
+      if (Number.isFinite(cups) && cups > 0) totalCups += cups;
+      const name = String(item.employee || "").trim() || "Ch\u01B0a r\xF5";
+      const code = String(item.employeeCode || "").trim();
+      const key = code || name.toLowerCase();
+      const bucket = empMap.get(key) || {
+        employee: name,
+        employeeCode: code,
+        count: 0,
+        sumRate: 0,
+        totalCups: 0,
+        excellentCount: 0
+      };
+      bucket.count++;
+      bucket.sumRate += rate;
+      if (Number.isFinite(cups) && cups > 0) bucket.totalCups += cups;
+      if (grade === "Xu\u1EA5t s\u1EAFc") bucket.excellentCount++;
+      if (!bucket.employeeCode && code) bucket.employeeCode = code;
+      empMap.set(key, bucket);
+    }
+    const onTimeRate = totalShifts ? Math.round(onTimeCount / totalShifts * 1e3) / 10 : 0;
+    const byEmployee = [...empMap.values()].map((b) => ({
+      employee: b.employee,
+      employeeCode: b.employeeCode,
+      count: b.count,
+      avgCompliance: Math.round(b.sumRate / b.count * 10) / 10,
+      totalCups: b.totalCups,
+      excellentCount: b.excellentCount
+    })).sort((a, b) => a.employee.localeCompare(b.employee, "vi"));
+    return { totalShifts, onTimeRate, totalCups, excellentCount, byEmployee };
+  }
+  var LEADER_SHIFT_LABELS, LEADER_WORKING_HOURS_PRESETS, STAGE1_OPTIONS, STAGE2_OPTIONS, STAGE3_OPTIONS, STAGE4_OPTIONS, LEADER_EVAL_HEADERS, fmtVn2;
+  var init_leader_evaluation = __esm({
+    "js/leader-evaluation.js"() {
+      init_constants();
+      LEADER_SHIFT_LABELS = ["Ca s\xE1ng", "Ca chi\u1EC1u", "Ca t\u1ED1i"];
+      LEADER_WORKING_HOURS_PRESETS = ["18h - 22h", "14h - 16h", "18h - 20h", "20h - 22h", "Ca g\xE3y"];
+      STAGE1_OPTIONS = ["\u0110\xFAng gi\u1EDD", "\u0110i mu\u1ED9n c\xF3 ph\xE9p", "\u0110i mu\u1ED9n kh\xF4ng ph\xE9p", "Ngh\u1EC9 c\xF3 ph\xE9p"];
+      STAGE2_OPTIONS = ["\u0110\u1EA1t", "Mu\u1ED9n", "Ch\u01B0a \u0111\u1EA1t"];
+      STAGE3_OPTIONS = ["T\u1ED1t", "\u0110\u1EA1t", "Ch\u01B0a \u0111\u1EA1t"];
+      STAGE4_OPTIONS = ["\u0110\u1EA1t", "Mu\u1ED9n", "Ch\u01B0a \u0111\u1EA1t"];
+      LEADER_EVAL_HEADERS = [
+        "M\xE3 \u0111\xE1nh gi\xE1",
+        "Ng\xE0y",
+        "Nh\xE2n vi\xEAn",
+        "M\xE3 NV",
+        "Ca l\xE0m vi\u1EC7c",
+        "Gi\u1EDD l\xE0m vi\u1EC7c",
+        "I. Tr\u01B0\u1EDBc ca (Gi\u1EDD gi\u1EA5c)",
+        "II. \u0110\u1EA7u ca (Setup)",
+        "III. Trong ca (Ph\u1EE5c v\u1EE5)",
+        "IV. Cu\u1ED1i ca (B\xE1o c\xE1o)",
+        "C\u1ED1c b\xE1n ra",
+        "T\u1EF7 l\u1EC7 tu\xE2n th\u1EE7",
+        "X\u1EBFp lo\u1EA1i ca",
+        "Ghi ch\xFA v\u1EADn h\xE0nh",
+        "Ng\u01B0\u1EDDi \u0111\xE1nh gi\xE1",
+        "C\u1EADp nh\u1EADt l\xFAc (VN)"
+      ];
+      fmtVn2 = (ms) => Number.isFinite(ms) ? new Date(ms).toLocaleString("vi-VN", { timeZone: TIMEZONE }) : "";
     }
   });
 
@@ -2043,6 +2176,7 @@ var MedaAutomation = (() => {
       var { syncCurrentPublications, reviewRegistrationDeadline, reviewMissingChecklists } = require_workforce();
       var { messageRef, buildZaloEventMessage, splitMessage, deliverMessage, deliverPending } = require_zalo();
       var { DAU_CA_HEADERS: DAU_CA_HEADERS2, CUOI_CA_HEADERS: CUOI_CA_HEADERS2, PERFORMANCE_HEADERS: PERFORMANCE_HEADERS2, submissionToDauCaRow: submissionToDauCaRow2, submissionToCuoiCaRow: submissionToCuoiCaRow2, performanceToSheetRow: performanceToSheetRow2, parseSheetId: parseSheetId2 } = (init_sheets_export(), __toCommonJS(sheets_export_exports));
+      var { LEADER_EVAL_HEADERS: LEADER_EVAL_HEADERS2, leaderEvalToSheetRow: leaderEvalToSheetRow2 } = (init_leader_evaluation(), __toCommonJS(leader_evaluation_exports));
       var { monthRange: monthRange2, performanceSummaryRows: performanceSummaryRows2 } = (init_workforce_report(), __toCommonJS(workforce_report_exports));
       var PROJECT = "lichlammeda";
       var TIME_ZONE = "Asia/Ho_Chi_Minh";
@@ -2067,7 +2201,7 @@ var MedaAutomation = (() => {
         lastError: "MEDA_SHEET_LAST_ERROR",
         title: "MEDA_SHEET_TITLE"
       };
-      var SHEET_TAB_NAMES = ["Checklist_DauCa", "Checklist_CuoiCa_KiemKe", "DanhGia_HieuSuat"];
+      var SHEET_TAB_NAMES = ["Checklist_DauCa", "Checklist_CuoiCa_KiemKe", "DanhGia_HieuSuat", "DanhGia_Leader"];
       var FIELDS = {
         employee: ["EMPLOYEE_ITEM_ID", [
           "M\xE3 nh\xE2n vi\xEAn",
@@ -2613,13 +2747,36 @@ var MedaAutomation = (() => {
       function ensureAllMedaSheets(spreadsheet, {
         dauCaHeaders = DAU_CA_HEADERS2,
         cuoiCaHeaders = CUOI_CA_HEADERS2,
-        performanceHeaders = PERFORMANCE_HEADERS2
+        performanceHeaders = PERFORMANCE_HEADERS2,
+        leaderHeaders = LEADER_EVAL_HEADERS2
       } = {}) {
         return {
           dauCaSheet: ensureSheet(spreadsheet, "Checklist_DauCa", dauCaHeaders),
           cuoiCaSheet: ensureSheet(spreadsheet, "Checklist_CuoiCa_KiemKe", cuoiCaHeaders),
-          perfSheet: ensureSheet(spreadsheet, "DanhGia_HieuSuat", performanceHeaders)
+          perfSheet: ensureSheet(spreadsheet, "DanhGia_HieuSuat", performanceHeaders),
+          leaderSheet: ensureSheet(spreadsheet, "DanhGia_Leader", leaderHeaders)
         };
+      }
+      function replaceSheetBodyRows(sheet, headers, rows) {
+        const width = headers.length;
+        const lastRow = sheet.getLastRow();
+        const fitted = (Array.isArray(rows) ? rows : []).map((r) => fitSheetRow(r, width));
+        if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, width).clearContent();
+        if (fitted.length) sheet.getRange(2, 1, fitted.length, width).setValues(fitted);
+        return fitted.length;
+      }
+      function fetchLeaderEvalSheetRowsSync() {
+        const docs = fsRunQuerySync({
+          from: [{ collectionId: "meda_leader_evaluations" }],
+          limit: 400
+        });
+        docs.sort((a, b) => {
+          const da = String(a.data?.date || "");
+          const db = String(b.data?.date || "");
+          if (da !== db) return da.localeCompare(db);
+          return (Number(a.data?.createdAt) || 0) - (Number(b.data?.createdAt) || 0);
+        });
+        return docs.map((d) => leaderEvalToSheetRow2({ ...d.data, id: d.id }));
       }
       function appendUniqueRows(sheet, headers, rows) {
         if (!Array.isArray(rows) || !rows.length) return 0;
@@ -3245,14 +3402,18 @@ var MedaAutomation = (() => {
         const dauCaHeaders = opts.dauCaHeaders || DAU_CA_HEADERS2;
         const cuoiCaHeaders = opts.cuoiCaHeaders || CUOI_CA_HEADERS2;
         const performanceHeaders = opts.performanceHeaders || PERFORMANCE_HEADERS2;
-        const { dauCaSheet, cuoiCaSheet, perfSheet } = ensureAllMedaSheets(spreadsheet, {
+        const leaderHeaders = opts.leaderHeaders || LEADER_EVAL_HEADERS2;
+        const { dauCaSheet, cuoiCaSheet, perfSheet, leaderSheet } = ensureAllMedaSheets(spreadsheet, {
           dauCaHeaders,
           cuoiCaHeaders,
-          performanceHeaders
+          performanceHeaders,
+          leaderHeaders
         });
         let dauCaAdded = 0;
         let cuoiCaAdded = 0;
         let perfCount = 0;
+        let leaderCount = 0;
+        let leaderRows = null;
         const prevCursorSheetId = props.getProperty(SHEET_KEYS.cursorSheetId) || "";
         let cursor = opts.forceFullBackfill || prevCursorSheetId !== sheetId ? 0 : Number(props.getProperty(SHEET_KEYS.cursor)) || 0;
         props.setProperty(SHEET_KEYS.cursorSheetId, sheetId);
@@ -3315,8 +3476,29 @@ var MedaAutomation = (() => {
             console.warn("Sheet perf sync:", perfErr?.message || perfErr);
           }
         }
+        try {
+          leaderRows = fetchLeaderEvalSheetRowsSync();
+          leaderCount = replaceSheetBodyRows(leaderSheet, leaderHeaders, leaderRows);
+        } catch (leaderErr) {
+          console.warn("Sheet leader sync:", leaderErr?.message || leaderErr);
+        }
         const added = dauCaAdded + cuoiCaAdded;
         const sheetTitle = typeof spreadsheet.getName === "function" ? String(spreadsheet.getName() || "") : "";
+        const extraLeaderSheetId = parseSheetId2(sheetsOps?.leaderSheetId || "");
+        let leaderSheetTitle = "";
+        let leaderSheetErr = "";
+        if (extraLeaderSheetId && extraLeaderSheetId !== sheetId) {
+          try {
+            const extraBook = openSpreadsheetOrError(extraLeaderSheetId);
+            leaderSheetTitle = typeof extraBook.getName === "function" ? String(extraBook.getName() || "") : "";
+            const extraTab = ensureSheet(extraBook, "DanhGia_Leader", leaderHeaders);
+            if (leaderRows !== null) {
+              leaderCount = replaceSheetBodyRows(extraTab, leaderHeaders, leaderRows);
+            }
+          } catch (err) {
+            leaderSheetErr = String(err?.message || err || "Kh\xF4ng m\u1EDF \u0111\u01B0\u1EE3c Sheet Leader.").slice(0, 300);
+          }
+        }
         const hasPrevSync = Boolean(sheetsOps?.lastSyncedAt);
         const persistCount = added > 0 || opts.forceManual ? added : Number(sheetsOps?.lastSyncedCount) || 0;
         props.setProperties({
@@ -3324,18 +3506,19 @@ var MedaAutomation = (() => {
           [SHEET_KEYS.autoSync]: String(autoSync),
           [SHEET_KEYS.lastSyncAt]: String(now),
           [SHEET_KEYS.lastSyncCount]: String(persistCount),
-          [SHEET_KEYS.lastError]: "",
+          [SHEET_KEYS.lastError]: leaderSheetErr,
           [SHEET_KEYS.title]: sheetTitle
         });
-        if (opts.forceManual || added > 0 || perfCount > 0 || Boolean(sheetsOps?.lastSyncError) || sheetTitle !== (sheetsOps?.sheetTitle || "") || typeof opts.autoSyncOverride === "boolean" || !hasPrevSync) {
+        if (opts.forceManual || added > 0 || perfCount > 0 || leaderCount > 0 || leaderSheetErr !== (sheetsOps?.lastSyncError || "") || Boolean(sheetsOps?.lastSyncError && !leaderSheetErr) || sheetTitle !== (sheetsOps?.sheetTitle || "") || leaderSheetTitle !== (sheetsOps?.leaderSheetTitle || "") || typeof opts.autoSyncOverride === "boolean" || !hasPrevSync) {
           try {
             fsPatchDocSync("meda_operations/sheets", {
               sheetId,
               autoSync,
               sheetTitle,
+              ...extraLeaderSheetId ? { leaderSheetTitle } : {},
               lastSyncedAt: now,
               lastSyncedCount: persistCount,
-              lastSyncError: ""
+              lastSyncError: leaderSheetErr
             });
           } catch {
           }
@@ -3346,6 +3529,26 @@ var MedaAutomation = (() => {
           } catch {
           }
         }
+        if (leaderSheetErr) {
+          return {
+            ok: false,
+            status: 400,
+            data: {
+              added,
+              dauCaAdded,
+              cuoiCaAdded,
+              perfCount,
+              leaderCount,
+              sheetTitle,
+              leaderSheetTitle,
+              autoSync,
+              tabNames: SHEET_TAB_NAMES,
+              syncedAt: now
+            },
+            added,
+            error: leaderSheetErr
+          };
+        }
         return {
           ok: true,
           status: 200,
@@ -3354,7 +3557,9 @@ var MedaAutomation = (() => {
             dauCaAdded,
             cuoiCaAdded,
             perfCount,
+            leaderCount,
             sheetTitle,
+            leaderSheetTitle,
             autoSync,
             tabNames: SHEET_TAB_NAMES,
             syncedAt: now

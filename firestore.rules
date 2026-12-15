@@ -188,6 +188,9 @@ service cloud.firestore {
     match /meda_operations/sheets {
       allow read, write: if admin();
     }
+    match /meda_leader_evaluations/{id} {
+      allow read, write: if admin();
+    }
     match /meda_checklist_weeks/{week} {
       allow read: if admin();
     }

@@ -8,6 +8,7 @@ import {
   Award,
   Bot,
   CalendarDays,
+  ClipboardCheck,
   ClipboardList,
   Home,
   LogOut,
@@ -67,6 +68,10 @@ const ChecklistsPanel = dynamic(
   () => import('./checklists-panel').then(m => m.ChecklistsPanel),
   { ssr: false, loading: panelLoading },
 );
+const LeaderEvalPanel = dynamic(
+  () => import('./leader-eval-panel').then(m => m.LeaderEvalPanel),
+  { ssr: false, loading: panelLoading },
+);
 const PerformancePanel = dynamic(
   () => import('./performance-panel').then(m => m.PerformancePanel),
   { ssr: false, loading: panelLoading },
@@ -82,11 +87,12 @@ const StaffPanel = dynamic(
 
 const SIDEBAR_STORAGE_KEY = 'meda_v3_sidebar_collapsed';
 
-type AdminSection = 'schedule' | 'checklists' | 'performance' | 'zalo' | 'staff';
+type AdminSection = 'schedule' | 'checklists' | 'leader' | 'performance' | 'zalo' | 'staff';
 
 const NAV_ITEMS: Array<{ id: AdminSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'schedule', label: 'Xếp lịch & Mở đơn', icon: CalendarDays },
   { id: 'checklists', label: 'Checklist & Sheet', icon: ClipboardList },
+  { id: 'leader', label: 'Đánh giá Leader', icon: ClipboardCheck },
   { id: 'performance', label: 'Hiệu suất tháng', icon: Award },
   { id: 'zalo', label: 'Luồng Zalo 24/7', icon: Bot },
   { id: 'staff', label: 'Nhân sự & Lưu trữ', icon: Users },
@@ -571,6 +577,15 @@ export function AdminShell() {
               api={api}
               submissions={recentChecklists}
               performanceRows={perfRows}
+              relayUrl={safeWebhookUrl(zaloOps.webhookUrl) || safeWebhookUrl(zaloPublic.relayUrl) || ''}
+              webhookSecret={zaloOps.webhookSecret}
+            />
+          )}
+
+          {api && section === 'leader' && (
+            <LeaderEvalPanel
+              api={api}
+              staff={staff}
               relayUrl={safeWebhookUrl(zaloOps.webhookUrl) || safeWebhookUrl(zaloPublic.relayUrl) || ''}
               webhookSecret={zaloOps.webhookSecret}
             />

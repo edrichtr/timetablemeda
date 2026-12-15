@@ -182,7 +182,9 @@ export interface SheetWebhookResponse {
   dauCaAdded: number;
   cuoiCaAdded: number;
   perfCount: number;
+  leaderCount: number;
   sheetTitle: string;
+  leaderSheetTitle: string;
   tabNames: string[];
   skipped?: boolean;
   reason?: string;
@@ -199,7 +201,9 @@ interface RawSheetJson {
     dauCaAdded?: number;
     cuoiCaAdded?: number;
     perfCount?: number;
+    leaderCount?: number;
     sheetTitle?: string;
+    leaderSheetTitle?: string;
     tabNames?: string[];
     skipped?: boolean;
     reason?: string;
@@ -242,7 +246,9 @@ function toSheetResponse(json: RawSheetJson, fallbackPerfCount = 0): SheetWebhoo
     dauCaAdded: Number(json.data?.dauCaAdded ?? 0),
     cuoiCaAdded: Number(json.data?.cuoiCaAdded ?? 0),
     perfCount: Number(json.data?.perfCount ?? fallbackPerfCount),
+    leaderCount: Number(json.data?.leaderCount ?? 0),
     sheetTitle: String(json.data?.sheetTitle || ''),
+    leaderSheetTitle: String(json.data?.leaderSheetTitle || ''),
     tabNames: Array.isArray(json.data?.tabNames) ? json.data.tabNames : [],
     skipped: Boolean(json.data?.skipped),
     reason: String(json.data?.reason || ''),
@@ -328,7 +334,9 @@ export async function triggerAutoSheetSync(
     dauCaAdded: 0,
     cuoiCaAdded: 0,
     perfCount: 0,
+    leaderCount: 0,
     sheetTitle: '',
+    leaderSheetTitle: '',
     tabNames: [],
     skipped: true,
     error: '',

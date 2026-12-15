@@ -408,7 +408,7 @@ function ChecklistsSubmissionsView({ api, submissions, performanceRows, relayUrl
               <span>Tự động đồng bộ Google Sheet (ngay khi nhân viên nộp + định kỳ 5 phút)</span>
             </label>
             <span className="text-[11px] text-muted-foreground">
-              3 tab: Checklist_DauCa · Checklist_CuoiCa_KiemKe · DanhGia_HieuSuat
+              4 tab: Checklist_DauCa · Checklist_CuoiCa_KiemKe · DanhGia_HieuSuat · DanhGia_Leader
             </span>
           </div>
 

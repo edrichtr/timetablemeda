@@ -54,6 +54,13 @@ import {
   syncToGoogleSheetWebhook,
   triggerAutoSheetSync,
 } from '../js/sheets-export.js';
+import {
+  LEADER_EVAL_HEADERS,
+  evaluateLeaderShift,
+  formatCompliancePct,
+  leaderEvalToSheetRow,
+  summarizeLeaderEvaluations,
+} from '../js/leader-evaluation.js';
 import { monthRange, performanceSummaryRows } from '../js/workforce-report.js';
 import {
   INITIAL_ZALO_VERIFY_HASH,
@@ -1071,11 +1078,12 @@ test('Google Sheet auto-sync rejects HTML responses, fixes Firestore ">" operato
     assert.equal(r1.ok, true);
     assert.equal(r1.data.added, 2);
     assert.equal(r1.data.sheetTitle, 'Mê Đá Chính');
-    assert.deepEqual(r1.data.tabNames, ['Checklist_DauCa', 'Checklist_CuoiCa_KiemKe', 'DanhGia_HieuSuat']);
+    assert.deepEqual(r1.data.tabNames, ['Checklist_DauCa', 'Checklist_CuoiCa_KiemKe', 'DanhGia_HieuSuat', 'DanhGia_Leader']);
     const book1 = books.get('1AbCdEfGhIjKlMnOpQrStUvWxYz_SHEET1');
     assert.equal(book1.getSheetByName('Checklist_DauCa').getLastRow(), 2);
     assert.equal(book1.getSheetByName('Checklist_CuoiCa_KiemKe').getLastRow(), 2);
     assert.equal(book1.getSheetByName('DanhGia_HieuSuat').getLastRow(), 2);
+    assert.equal(book1.getSheetByName('DanhGia_Leader').getLastRow(), 1);
     assert.equal(propMap.get('MEDA_SHEET_CURSOR'), '200');
 
     // 3b. Adding 1 new submission syncs only the new row incrementally
@@ -1139,5 +1147,167 @@ test('Google Sheet auto-sync rejects HTML responses, fixes Firestore ">" operato
     assert.match(health.data.sheets.lastError, /deployer@meda\.test/);
   } finally {
     Object.assign(globalThis, savedGlobals);
+  }
+});
+
+test('Leader shift evaluation reproduces Google Sheet HieuSuat_HangNgay formula/KPIs and syncs DanhGia_Leader tab', () => {
+  // Exact 7 sample rows from Quản lý nhân sự Mê Đá -> HieuSuat_HangNgay
+  const sampleRows = [
+    { id: 'le_1', date: '2026-11-02', employee: 'Văn', employeeCode: 'NV02', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Đúng giờ', stage2Setup: 'Đạt', stage3Service: 'Chưa đạt', stage4Closing: 'Đạt', cupsSold: 3 },
+    { id: 'le_2', date: '2026-11-03', employee: 'Văn', employeeCode: 'NV02', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Đúng giờ', stage2Setup: 'Muộn', stage3Service: 'Đạt', stage4Closing: 'Chưa đạt', cupsSold: 3 },
+    { id: 'le_3', date: '2026-11-04', employee: 'Nguyên', employeeCode: 'NV01', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Đi muộn không phép', stage2Setup: 'Đạt', stage3Service: 'Chưa đạt', stage4Closing: 'Đạt', cupsSold: 1 },
+    { id: 'le_4', date: '2026-11-05', employee: 'Nguyên', employeeCode: 'NV01', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Đúng giờ', stage2Setup: 'Đạt', stage3Service: 'Đạt', stage4Closing: 'Đạt', cupsSold: 11 },
+    { id: 'le_5', date: '2026-11-06', employee: 'Nguyên', employeeCode: 'NV01', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Nghỉ có phép', stage2Setup: 'Chưa đạt', stage3Service: 'Chưa đạt', stage4Closing: 'Chưa đạt', cupsSold: 18 },
+    { id: 'le_6', date: '2026-11-07', employee: 'Văn', employeeCode: 'NV02', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Đúng giờ', stage2Setup: 'Đạt', stage3Service: 'Tốt', stage4Closing: 'Đạt', cupsSold: null },
+    { id: 'le_7', date: '2026-11-08', employee: 'Nguyên', employeeCode: 'NV01', shiftLabel: 'Ca tối', workingHours: '18h - 22h', stage1PreShift: 'Đúng giờ', stage2Setup: 'Đạt', stage3Service: 'Tốt', stage4Closing: 'Đạt', cupsSold: null },
+  ];
+
+  const expectedRatesAndGrades = [
+    [85.0, 'Đạt chuẩn'],
+    [45.0, 'Cần nhắc nhở'],
+    [60.0, 'Cần nhắc nhở'],
+    [95.0, 'Xuất sắc'],
+    [10.0, 'Cần nhắc nhở'],
+    [100.0, 'Xuất sắc'],
+    [100.0, 'Xuất sắc'],
+  ];
+
+  sampleRows.forEach((row, i) => {
+    const res = evaluateLeaderShift(row);
+    assert.equal(res.complianceRate, expectedRatesAndGrades[i][0]);
+    assert.equal(res.grade, expectedRatesAndGrades[i][1]);
+  });
+
+  assert.equal(evaluateLeaderShift({ stage1PreShift: 'Đi muộn có phép', stage2Setup: 'Đạt', stage3Service: 'Tốt', stage4Closing: 'Đạt' }).complianceRate, 87.5);
+  assert.equal(formatCompliancePct(85), '85,0%');
+
+  const summary = summarizeLeaderEvaluations(sampleRows);
+  assert.equal(summary.totalShifts, 7);
+  assert.equal(summary.onTimeRate, 71.4);
+  assert.equal(summary.totalCups, 36);
+  assert.equal(summary.excellentCount, 3);
+  const nguyen = summary.byEmployee.find(e => e.employee === 'Nguyên');
+  const van = summary.byEmployee.find(e => e.employee === 'Văn');
+  assert.equal(nguyen.avgCompliance, 66.3);
+  assert.equal(van.avgCompliance, 76.7);
+
+  const sheetRowBlankCups = leaderEvalToSheetRow(sampleRows[5]);
+  assert.equal(sheetRowBlankCups.length, LEADER_EVAL_HEADERS.length);
+  assert.equal(sheetRowBlankCups[10], '');
+  assert.equal(sheetRowBlankCups[11], '100,0%');
+  assert.equal(sheetRowBlankCups[12], 'Xuất sắc');
+
+  // Verify Apps Script syncs meda_leader_evaluations to DanhGia_Leader on main + dedicated leaderSheetId and propagates deletions
+  const require = createRequire(import.meta.url);
+  const gasEntry = require('../scripts/apps-script-entry.cjs');
+  const { encodeFields, decodeFields } = firestoreRest;
+  const propMap = new Map();
+  const makeBook = title => {
+    const tabs = new Map();
+    const createTab = () => {
+      const grid = [];
+      return {
+        appendRow: r => grid.push([...r]),
+        setFrozenRows() {},
+        getLastRow: () => grid.length,
+        getRange: (row, col, numRows, numCols) => ({
+          setFontWeight() {},
+          clearContent: () => grid.splice(row - 1, numRows),
+          getValues: () => grid.slice(row - 1, row - 1 + numRows).map(r => r.slice(col - 1, col - 1 + numCols)),
+          setValues: vals => {
+            for (let r = 0; r < vals.length; r++) {
+              while (grid.length < row - 1 + r + 1) grid.push([]);
+              for (let c = 0; c < vals[r].length; c++) grid[row - 1 + r][col - 1 + c] = vals[r][c];
+            }
+          },
+        }),
+      };
+    };
+    return {
+      getName: () => title,
+      getSheetByName: n => tabs.get(n) || null,
+      insertSheet: n => {
+        const t = createTab();
+        tabs.set(n, t);
+        return t;
+      },
+    };
+  };
+  const books = new Map([
+    ['MAIN_SHEET_ID_1234567890', makeBook('Chấm nhân sự MÊ Đá')],
+    ['LEADER_SHEET_ID_1234567890', makeBook('Quản lý nhân sự Mê Đá')],
+  ]);
+  const fsDocs = new Map([
+    ['meda_operations/sheets', { sheetId: 'MAIN_SHEET_ID_1234567890', leaderSheetId: 'LEADER_SHEET_ID_1234567890', autoSync: true }],
+    ['meda_leader_evaluations/le_1', { ...sampleRows[0], createdAt: 1000, updatedAt: 1000 }],
+    ['meda_leader_evaluations/le_2', { ...sampleRows[3], createdAt: 2000, updatedAt: 2000 }],
+  ]);
+
+  const saved = {
+    PropertiesService: globalThis.PropertiesService,
+    LockService: globalThis.LockService,
+    SpreadsheetApp: globalThis.SpreadsheetApp,
+    UrlFetchApp: globalThis.UrlFetchApp,
+    ContentService: globalThis.ContentService,
+    ScriptApp: globalThis.ScriptApp,
+  };
+  globalThis.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: k => (propMap.has(k) ? propMap.get(k) : null),
+      setProperty: (k, v) => propMap.set(k, String(v)),
+      setProperties: obj => { for (const [k, v] of Object.entries(obj)) propMap.set(k, String(v)); },
+      deleteProperty: k => propMap.delete(k),
+    }),
+  };
+  globalThis.LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) };
+  globalThis.SpreadsheetApp = { openById: id => books.get(id) };
+  globalThis.ScriptApp = { getOAuthToken: () => 'tok', getProjectTriggers: () => [{ getHandlerFunction: () => 'medaScheduledWork' }] };
+  globalThis.ContentService = { MimeType: { JSON: 'application/json' }, createTextOutput: t => ({ getContentText: () => t, setMimeType() { return this; } }) };
+  globalThis.UrlFetchApp = {
+    fetch(url, opts) {
+      const m = String(opts?.method || 'get').toLowerCase();
+      if (url.includes(':runQuery')) {
+        const col = JSON.parse(opts.payload).structuredQuery.from[0].collectionId;
+        const rows = [];
+        for (const [p, d] of fsDocs.entries()) {
+          if (p.startsWith(col + '/')) {
+            rows.push({ document: { name: 'projects/lichlammeda/databases/(default)/documents/' + p, fields: encodeFields(d) } });
+          }
+        }
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify(rows) };
+      }
+      const dm = url.match(/\/documents\/([^?]+)/);
+      if (dm) {
+        const dp = decodeURIComponent(dm[1]);
+        if (m === 'get') {
+          if (!fsDocs.has(dp)) return { getResponseCode: () => 404, getContentText: () => '{}' };
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ fields: encodeFields(fsDocs.get(dp)) }) };
+        }
+        if (m === 'patch') {
+          fsDocs.set(dp, { ...(fsDocs.get(dp) || {}), ...decodeFields(JSON.parse(opts.payload).fields || {}) });
+          return { getResponseCode: () => 200, getContentText: () => '{}' };
+        }
+      }
+      return { getResponseCode: () => 404, getContentText: () => '{}' };
+    },
+  };
+
+  try {
+    const res1 = JSON.parse(gasEntry.handleWebhook({ postData: { contents: JSON.stringify({ action: 'syncSheetAuto' }) } }).getContentText());
+    assert.equal(res1.ok, true);
+    assert.equal(res1.data.leaderCount, 2);
+    assert.equal(res1.data.leaderSheetTitle, 'Quản lý nhân sự Mê Đá');
+    assert.equal(books.get('MAIN_SHEET_ID_1234567890').getSheetByName('DanhGia_Leader').getLastRow(), 3);
+    assert.equal(books.get('LEADER_SHEET_ID_1234567890').getSheetByName('DanhGia_Leader').getLastRow(), 3);
+
+    // Deleting an evaluation clears it cleanly on next sync
+    fsDocs.delete('meda_leader_evaluations/le_2');
+    const res2 = JSON.parse(gasEntry.handleWebhook({ postData: { contents: JSON.stringify({ action: 'syncSheetAuto' }) } }).getContentText());
+    assert.equal(res2.ok, true);
+    assert.equal(res2.data.leaderCount, 1);
+    assert.equal(books.get('MAIN_SHEET_ID_1234567890').getSheetByName('DanhGia_Leader').getLastRow(), 2);
+    assert.equal(books.get('LEADER_SHEET_ID_1234567890').getSheetByName('DanhGia_Leader').getLastRow(), 2);
+  } finally {
+    Object.assign(globalThis, saved);
   }
 });
