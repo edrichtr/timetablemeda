@@ -1,6 +1,8 @@
 'use client';
 
 import * as React from 'react';
+import { format } from 'date-fns';
+import { ColumnDef } from '@tanstack/react-table';
 import {
   DndContext,
   DragEndEvent,
@@ -12,7 +14,9 @@ import {
   useSensors,
 } from '@dnd-kit/core';
 import {
+  AlertTriangle,
   CalendarClock,
+  ClipboardList,
   FileDown,
   GripVertical,
   Lock,
@@ -27,6 +31,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { DataTable } from '@/components/ui/data-table';
 import { Input, Label } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { DAY_NAMES, SHIFTS } from '@/lib/constants';
@@ -49,7 +54,7 @@ import {
 } from '@/lib/scheduling';
 import { exportSchedulePDF } from '@/lib/pdf-export';
 import { ZaloOperationsConfig, ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
-import { cn, dayDate, fmtDayMonth } from '@/lib/utils';
+import { cn, dayDate, fmtDateTime, fmtDayMonth } from '@/lib/utils';
 import type { FirebaseApi } from '@/lib/firebase-service';
 import type { StaffMember } from '@/lib/workforce-report';
 
@@ -91,26 +96,66 @@ function DraggablePerson({ id, name, code, regCount, assignedCount }: DraggableP
 
 interface DroppableSlotCellProps {
   slotKey: string;
+  perSlot: number;
   assigned: ScheduleAssignment[];
+  adjacentNames: string[];
   candidates: RegistrationRecord[];
   onAdd: (slotKey: string, person: ScheduleAssignment) => void;
   onRemove: (slotKey: string, index: number) => void;
 }
 
-function DroppableSlotCell({ slotKey, assigned, candidates, onAdd, onRemove }: DroppableSlotCellProps) {
+function DroppableSlotCell({
+  slotKey,
+  perSlot,
+  assigned,
+  adjacentNames,
+  candidates,
+  onAdd,
+  onRemove,
+}: DroppableSlotCellProps) {
   const { setNodeRef, isOver } = useDroppable({ id: 'slot:' + slotKey });
   const unassignedCandidates = candidates.filter(
     c => !assigned.some(a => a.name === c.name && (a.employeeCode || '') === (c.employeeCode || '')),
   );
+  const missingCount = assigned.length > 0 && assigned.length < perSlot ? perSlot - assigned.length : 0;
+  const hasAdjacent = adjacentNames.length > 0;
 
   return (
     <div
       ref={setNodeRef}
       className={cn(
         'min-h-[82px] rounded-xl border p-2 transition-colors space-y-1.5',
-        isOver ? 'border-primary bg-primary/10 ring-1 ring-primary' : 'bg-background/60',
+        isOver
+          ? 'border-primary bg-primary/10 ring-1 ring-primary'
+          : hasAdjacent
+            ? 'border-destructive/50 bg-destructive/5'
+            : 'bg-background/60',
       )}
     >
+      {(assigned.length === 0 || missingCount > 0 || hasAdjacent) && (
+        <div className="flex flex-wrap items-center gap-1">
+          {assigned.length === 0 && (
+            <Badge variant="outline" className="px-1.5 py-0 text-[10px] text-muted-foreground">
+              Trống
+            </Badge>
+          )}
+          {missingCount > 0 && (
+            <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+              Thiếu {missingCount}
+            </Badge>
+          )}
+          {hasAdjacent && (
+            <Badge
+              variant="destructive"
+              className="px-1.5 py-0 text-[10px]"
+              title={`Làm liên ca: ${adjacentNames.join(', ')}`}
+            >
+              Liên ca
+            </Badge>
+          )}
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-1">
         {assigned.map((person, idx) => (
           <span
@@ -161,6 +206,28 @@ interface ScheduleBoardProps {
   zaloOps: ZaloOperationsConfig;
 }
 
+function toVietnamDatetimeLocal(ms: number | string | undefined): string {
+  if (ms == null) return '';
+  const num = typeof ms === 'number' ? ms : Date.parse(ms);
+  if (!Number.isFinite(num)) return '';
+  const vn = new Date(num + 7 * 3600000);
+  const datePart = format(new Date(vn.getUTCFullYear(), vn.getUTCMonth(), vn.getUTCDate(), 12, 0, 0), 'yyyy-MM-dd');
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mm = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${datePart}T${hh}:${mm}`;
+}
+
+function parseVietnamDatetimeLocal(value: string): number {
+  const trimmed = value.trim();
+  if (!trimmed) return NaN;
+  const withSeconds = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed) ? `${trimmed}:00` : trimmed;
+  return Date.parse(`${withSeconds}+07:00`);
+}
+
+function assignmentKey(person: ScheduleAssignment): string {
+  return person.employeeCode || person.name.trim().toLowerCase();
+}
+
 function toAssignments(raw: Record<string, Array<string | ScheduleAssignment>> | undefined): Record<string, ScheduleAssignment[]> {
   if (!raw) return {};
   const out: Record<string, ScheduleAssignment[]> = {};
@@ -189,6 +256,10 @@ export function ScheduleBoard({
 
   const [perSlot, setPerSlot] = React.useState(config?.per || 2);
   const [savingPer, setSavingPer] = React.useState(false);
+  const [deadlineInput, setDeadlineInput] = React.useState(() =>
+    toVietnamDatetimeLocal(config?.deadlineMs ?? config?.deadline),
+  );
+  const [savingDeadline, setSavingDeadline] = React.useState(false);
   const [autoCfg, setAutoCfg] = React.useState<AutoSchedule>(() => normalizeAutoSchedule(config?.autoSchedule));
   const [savingAuto, setSavingAuto] = React.useState(false);
 
@@ -196,6 +267,7 @@ export function ScheduleBoard({
     if (config) {
       setPerSlot(config.per || 2);
       setAutoCfg(normalizeAutoSchedule(config.autoSchedule));
+      setDeadlineInput(toVietnamDatetimeLocal(config.deadlineMs ?? config.deadline));
     }
   }, [config]);
 
@@ -231,12 +303,57 @@ export function ScheduleBoard({
     const counts: Record<string, number> = {};
     for (const list of Object.values(draftCells)) {
       for (const a of list) {
-        const key = a.employeeCode || a.name.toLowerCase();
+        const key = assignmentKey(a);
         counts[key] = (counts[key] || 0) + 1;
       }
     }
     return counts;
   }, [draftCells]);
+
+  const unregisteredStaff = React.useMemo(() => {
+    const registeredCodes = new Set(weekRegs.map(r => r.employeeCode).filter(Boolean));
+    const registeredNames = new Set(weekRegs.map(r => r.name.trim().toLowerCase()));
+    return staff.filter(
+      s => s.active && !registeredCodes.has(s.code) && !registeredNames.has(s.name.trim().toLowerCase()),
+    );
+  }, [staff, weekRegs]);
+
+  const slotWarnings = React.useMemo(() => {
+    const adjacentBySlot: Record<string, string[]> = {};
+    let emptySlots = 0;
+    let understaffedSlots = 0;
+    let adjacentPairs = 0;
+
+    const addAdjacent = (slotKey: string, name: string) => {
+      const list = (adjacentBySlot[slotKey] ??= []);
+      if (!list.includes(name)) list.push(name);
+    };
+
+    for (let dayIdx = 0; dayIdx < DAY_NAMES.length; dayIdx++) {
+      for (const [code] of SHIFTS) {
+        const count = (draftCells[dayIdx + code] || []).length;
+        if (count === 0) emptySlots++;
+        else if (count < perSlot) understaffedSlots++;
+      }
+
+      const pairs: Array<[string, string]> = [
+        [dayIdx + 'C', dayIdx + 'T1'],
+        [dayIdx + 'T1', dayIdx + 'T2'],
+      ];
+      for (const [firstKey, secondKey] of pairs) {
+        const firstKeys = new Set((draftCells[firstKey] || []).map(assignmentKey));
+        for (const p of draftCells[secondKey] || []) {
+          if (firstKeys.has(assignmentKey(p))) {
+            adjacentPairs++;
+            addAdjacent(firstKey, p.name);
+            addAdjacent(secondKey, p.name);
+          }
+        }
+      }
+    }
+
+    return { adjacentBySlot, emptySlots, understaffedSlots, adjacentPairs };
+  }, [draftCells, perSlot]);
 
   const handleAddPerson = (slotKey: string, person: ScheduleAssignment) => {
     setDirty(true);
@@ -350,11 +467,15 @@ export function ScheduleBoard({
     }
   };
 
-  const handleSavePerSlot = async () => {
+  const saveWeekSettings = async (
+    deadlineMs: number,
+    successMessage: string,
+    setBusy: (busy: boolean) => void,
+    errorPrefix: string,
+  ) => {
     if (!config?.week) return;
-    setSavingPer(true);
+    setBusy(true);
     try {
-      const deadlineMs = Number.isFinite(config.deadlineMs) ? config.deadlineMs : Date.parse(config.deadline);
       await api.updateWeek({
         expectedWeek: config.week,
         settings: {
@@ -365,13 +486,96 @@ export function ScheduleBoard({
           autoSchedule: autoCfg,
         },
       });
-      toast.success(`Đã lưu định mức ${perSlot} nhân viên/ca ✓`);
+      toast.success(successMessage);
     } catch (err) {
-      toast.error('Lỗi lưu định mức: ' + ((err as Error)?.message || 'lỗi'));
+      toast.error(`${errorPrefix}: ` + ((err as Error)?.message || 'lỗi'));
     } finally {
-      setSavingPer(false);
+      setBusy(false);
     }
   };
+
+  const handleSavePerSlot = async () => {
+    if (!config?.week) return;
+    const deadlineMs = Number.isFinite(config.deadlineMs) ? config.deadlineMs : Date.parse(config.deadline);
+    await saveWeekSettings(deadlineMs, `Đã lưu định mức ${perSlot} nhân viên/ca ✓`, setSavingPer, 'Lỗi lưu định mức');
+  };
+
+  const handleSaveDeadline = async () => {
+    if (!config?.week) return;
+    const deadlineMs = parseVietnamDatetimeLocal(deadlineInput);
+    if (!Number.isSafeInteger(deadlineMs) || !Number.isFinite(deadlineMs)) {
+      toast.error('Vui lòng chọn thời hạn đóng đơn hợp lệ.');
+      return;
+    }
+    await saveWeekSettings(
+      deadlineMs,
+      `Đã lưu hạn đóng đơn: ${formatDeadlineVietnam(deadlineMs)} ✓`,
+      setSavingDeadline,
+      'Lỗi lưu hạn đóng',
+    );
+  };
+
+  const handleDeleteReg = React.useCallback(async (reg: RegistrationRecord) => {
+    if (!window.confirm(`Xóa phiếu đăng ký của ${reg.name}?`)) return;
+    try {
+      await api.deleteReg(reg.id);
+      toast.success(`Đã xóa phiếu đăng ký của ${reg.name} ✓`);
+    } catch (err) {
+      toast.error('Không xóa được phiếu đăng ký: ' + ((err as Error)?.message || 'lỗi'));
+    }
+  }, [api]);
+
+  const regColumns: ColumnDef<RegistrationRecord>[] = React.useMemo(() => [
+    {
+      accessorKey: 'name',
+      header: 'Nhân viên',
+      cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+    },
+    {
+      accessorKey: 'employeeCode',
+      header: 'Mã NV',
+      cell: ({ row }) => (
+        <span className="font-mono text-xs text-muted-foreground">
+          {row.original.employeeCode || '—'}
+        </span>
+      ),
+    },
+    {
+      id: 'slotCount',
+      accessorFn: row => Object.values(row.slots || {}).filter(Boolean).length,
+      header: 'Số ca ĐK',
+      cell: ({ row }) => {
+        const count = Object.values(row.original.slots || {}).filter(Boolean).length;
+        return <Badge variant="secondary">{count} ca</Badge>;
+      },
+    },
+    {
+      accessorKey: 'ts',
+      header: 'Thời gian nộp',
+      cell: ({ row }) => (
+        <span className="text-xs text-muted-foreground whitespace-nowrap">
+          {fmtDateTime(row.original.ts)}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      enableSorting: false,
+      header: '',
+      cell: ({ row }) => (
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          className="h-8 w-8 text-destructive hover:text-destructive"
+          aria-label={`Xóa phiếu của ${row.original.name}`}
+          onClick={() => handleDeleteReg(row.original)}
+        >
+          <Trash2 className="h-4 w-4" />
+        </Button>
+      ),
+    },
+  ], [handleDeleteReg]);
 
   const handleSaveAutoSchedule = async (applyToCurrent: boolean) => {
     if (!config?.week) return;
@@ -414,7 +618,7 @@ export function ScheduleBoard({
   const resetInfo = mountNow ? getNextResetTime(new Date(mountNow), autoCfg) : null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card>
           <CardHeader className="pb-3">
@@ -456,6 +660,26 @@ export function ScheduleBoard({
               />
               <Button type="button" variant="outline" size="sm" disabled={savingPer} onClick={handleSavePerSlot}>
                 {savingPer ? 'Đang lưu…' : 'Lưu định mức'}
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-dashed">
+              <Label htmlFor="v3-manual-deadline">Hạn đóng đơn (VN):</Label>
+              <Input
+                id="v3-manual-deadline"
+                type="datetime-local"
+                value={deadlineInput}
+                onChange={e => setDeadlineInput(e.target.value)}
+                className="w-full min-w-0 max-w-full sm:w-auto sm:min-w-[205px] h-9"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingDeadline || !deadlineInput}
+                onClick={handleSaveDeadline}
+              >
+                {savingDeadline ? 'Đang lưu…' : 'Lưu hạn đóng'}
               </Button>
             </div>
           </CardContent>
@@ -595,6 +819,45 @@ export function ScheduleBoard({
               </div>
             </div>
 
+            {staff.some(s => s.active) && (
+              <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-xl border bg-card px-3 py-2 text-xs">
+                <span className="font-medium text-muted-foreground">
+                  Nhân sự chưa đăng ký tuần này ({unregisteredStaff.length}):
+                </span>
+                {unregisteredStaff.length ? (
+                  unregisteredStaff.map(s => (
+                    <Badge key={s.code} variant="warning" className="text-[11px]">
+                      {s.name} ({s.code})
+                    </Badge>
+                  ))
+                ) : (
+                  <Badge variant="success" className="text-[11px]">Tất cả đã đăng ký ✓</Badge>
+                )}
+              </div>
+            )}
+
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border bg-secondary/25 px-3 py-2 text-xs">
+              <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                Cảnh báo xếp ca:
+              </span>
+              {slotWarnings.emptySlots === 0 && slotWarnings.understaffedSlots === 0 && slotWarnings.adjacentPairs === 0 ? (
+                <Badge variant="success" className="whitespace-normal">Đủ định mức {perSlot} người/ca &amp; không có liên ca ✓</Badge>
+              ) : (
+                <>
+                  {slotWarnings.emptySlots > 0 && (
+                    <Badge variant="outline">{slotWarnings.emptySlots} ca trống</Badge>
+                  )}
+                  {slotWarnings.understaffedSlots > 0 && (
+                    <Badge variant="warning">{slotWarnings.understaffedSlots} ca thiếu người</Badge>
+                  )}
+                  {slotWarnings.adjacentPairs > 0 && (
+                    <Badge variant="destructive">{slotWarnings.adjacentPairs} lượt làm liên ca</Badge>
+                  )}
+                </>
+              )}
+            </div>
+
             <div className="overflow-x-auto">
               <table className="w-full min-w-[680px] border-separate border-spacing-2 text-xs">
                 <thead>
@@ -624,7 +887,9 @@ export function ScheduleBoard({
                           <td key={slotKey} className="align-top w-1/3">
                             <DroppableSlotCell
                               slotKey={slotKey}
+                              perSlot={perSlot}
                               assigned={draftCells[slotKey] || []}
+                              adjacentNames={slotWarnings.adjacentBySlot[slotKey] || []}
                               candidates={weekRegs.filter(r => Boolean(r.slots?.[slotKey]))}
                               onAdd={handleAddPerson}
                               onRemove={handleRemovePerson}
@@ -638,6 +903,26 @@ export function ScheduleBoard({
               </table>
             </div>
           </DndContext>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ClipboardList className="h-4 w-4 text-primary" />
+            Danh sách phiếu đăng ký tuần này ({weekRegs.length})
+          </CardTitle>
+          <CardDescription>
+            Tra cứu nhanh từng phiếu đăng ký ca trong tuần {config?.week || '—'} và xóa phiếu sai/trùng nếu cần
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <DataTable
+            columns={regColumns}
+            data={weekRegs}
+            searchPlaceholder="Tìm theo tên hoặc mã NV…"
+            emptyText="Chưa có phiếu đăng ký nào trong tuần này."
+          />
         </CardContent>
       </Card>
     </div>

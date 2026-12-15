@@ -9,6 +9,8 @@ import {
   ChevronRight,
   ClipboardCheck,
   Clock,
+  CloudOff,
+  RefreshCw,
   ShieldAlert,
   UserCheck,
 } from 'lucide-react';
@@ -16,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input, Label } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { DAY_NAMES, SHIFTS, ShiftCode } from '@/lib/constants';
 import {
   CHECKLIST_RULES,
@@ -42,6 +45,8 @@ interface TodayViewProps {
   submittedHistory: LocalSubmittedItem[];
   onOpenChecklist: (templateId: string, shift: ShiftCode) => void;
   onGoRegister: () => void;
+  pendingCount?: number;
+  onSyncNow?: () => void;
 }
 
 const normName = (v: unknown) =>
@@ -57,6 +62,8 @@ export function TodayView({
   submittedHistory,
   onOpenChecklist,
   onGoRegister,
+  pendingCount = 0,
+  onSyncNow,
 }: TodayViewProps) {
   const [nowMs, setNowMs] = React.useState<number | null>(null);
   const [editingProfile, setEditingProfile] = React.useState(!employeeName);
@@ -92,11 +99,18 @@ export function TodayView({
 
   const activeShift: ShiftCode = todayShifts[0] || guessedShift;
   const shiftInfo = SHIFTS.find(([c]) => c === activeShift) || SHIFTS[0];
+  const myCodeUpper = employeeCode.trim().toUpperCase();
+  const myNorm = normName(employeeName);
+  const matchesMe = (s: LocalSubmittedItem) => {
+    if (!myNorm && !myCodeUpper) return s.syncStatus !== 'pending';
+    if (myCodeUpper && s.matchedCode) return s.matchedCode.toUpperCase() === myCodeUpper;
+    return myNorm ? normName(s.employee) === myNorm : false;
+  };
   const openSubmittedToday = ready && submittedHistory.some(
-    s => s.date === todayIso && s.shift === activeShift && s.reportType === 'dau_ca',
+    s => s.date === todayIso && s.shift === activeShift && s.reportType === 'dau_ca' && matchesMe(s),
   );
   const closeSubmittedToday = ready && submittedHistory.some(
-    s => s.date === todayIso && s.shift === activeShift && s.reportType !== 'dau_ca',
+    s => s.date === todayIso && s.shift === activeShift && s.reportType !== 'dau_ca' && matchesMe(s),
   );
 
   const openStart = ready ? shiftStartMs(todayIso, activeShift) : null;
@@ -219,6 +233,21 @@ export function TodayView({
             )}
           </div>
 
+          {pendingCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
+              <Badge variant="warning">
+                <CloudOff className="h-3 w-3" />
+                Chờ đồng bộ {pendingCount} phiếu
+              </Badge>
+              {onSyncNow && (
+                <Button type="button" size="sm" variant="outline" onClick={onSyncNow} className="h-7 text-xs">
+                  <RefreshCw className="h-3 w-3" />
+                  Đồng bộ ngay
+                </Button>
+              )}
+            </div>
+          )}
+
           {preferredTpl && (
             <div className="space-y-2">
               <Button
@@ -270,11 +299,19 @@ export function TodayView({
           <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
             <div className="rounded-lg bg-secondary/50 px-3 py-2">
               <span className="text-muted-foreground block">Hạn đóng đơn (giờ VN)</span>
-              <strong className="text-foreground">{formatDeadlineVietnam(config?.deadlineMs ?? config?.deadline)}</strong>
+              {config === null ? (
+                <Skeleton className="mt-1 h-4 w-32" />
+              ) : (
+                <strong className="text-foreground">{formatDeadlineVietnam(config?.deadlineMs ?? config?.deadline)}</strong>
+              )}
             </div>
             <div className="rounded-lg bg-secondary/50 px-3 py-2">
               <span className="text-muted-foreground block">Tự mở đơn tuần tới</span>
-              <strong className="text-foreground">{nextReset ? nextReset.formatted : '—'}</strong>
+              {config === null ? (
+                <Skeleton className="mt-1 h-4 w-32" />
+              ) : (
+                <strong className="text-foreground">{nextReset ? nextReset.formatted : '—'}</strong>
+              )}
             </div>
           </div>
 

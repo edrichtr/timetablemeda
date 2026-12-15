@@ -1,4 +1,5 @@
 import { clsx, type ClassValue } from 'clsx';
+import Compressor from 'compressorjs';
 import { twMerge } from 'tailwind-merge';
 import { DAY_NAMES, TIMEZONE } from './constants';
 
@@ -48,8 +49,45 @@ export function fmtCountdown(msRemaining: number): string {
   return `${pad(mins)}:${pad(secs)}`;
 }
 
-export async function compressPhotoToDataUrl(file: File, maxDim = 900, maxBytes = 140000): Promise<string> {
-  if (typeof window === 'undefined') throw new Error('Chỉ hỗ trợ trên trình duyệt.');
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Không chuyển đổi được dữ liệu ảnh.'));
+    };
+    reader.onerror = () => reject(new Error('Không đọc được dữ liệu ảnh.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, base64] = dataUrl.split(',');
+  const mime = /data:([^;]+);base64/.exec(header)?.[1] || 'image/jpeg';
+  const binary = atob(base64 || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+function compressWithCompressorWebP(file: File | Blob, maxDim: number, quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    new Compressor(file, {
+      strict: false,
+      checkOrientation: true,
+      maxWidth: maxDim,
+      maxHeight: maxDim,
+      quality,
+      mimeType: 'image/webp',
+      convertTypes: ['image/png', 'image/jpeg', 'image/webp'],
+      convertSize: 0,
+      success: result => resolve(result),
+      error: err => reject(err),
+    });
+  });
+}
+
+async function renderToCanvas(file: File | Blob, maxDim: number): Promise<HTMLCanvasElement> {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -67,13 +105,70 @@ export async function compressPhotoToDataUrl(file: File, maxDim = 900, maxBytes 
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Trình duyệt không hỗ trợ nén ảnh.');
     ctx.drawImage(img, 0, 0, width, height);
-
-    for (const quality of [0.76, 0.62, 0.48, 0.35]) {
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      if (dataUrl.length <= maxBytes || quality === 0.35) return dataUrl;
-    }
-    return canvas.toDataURL('image/jpeg', 0.35);
+    return canvas;
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  return new Promise(resolve => {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(
+        blob => resolve(blob || dataUrlToBlob(canvas.toDataURL('image/jpeg', quality))),
+        'image/jpeg',
+        quality,
+      );
+      return;
+    }
+    resolve(dataUrlToBlob(canvas.toDataURL('image/jpeg', quality)));
+  });
+}
+
+async function compressCanvasJpegDataUrl(file: File | Blob, maxDim: number, maxBytes: number): Promise<string> {
+  const canvas = await renderToCanvas(file, maxDim);
+  for (const quality of [0.76, 0.62, 0.48, 0.35]) {
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (dataUrl.length <= maxBytes || quality === 0.35) return dataUrl;
+  }
+  return canvas.toDataURL('image/jpeg', 0.35);
+}
+
+export async function compressPhotoToBlob(
+  file: File | Blob,
+  maxDim = 900,
+  maxBytes = 140000,
+): Promise<{ blob: Blob; ext: string }> {
+  if (typeof window === 'undefined') throw new Error('Chỉ hỗ trợ trên trình duyệt.');
+  for (const quality of [0.8, 0.65, 0.5]) {
+    try {
+      const blob = await compressWithCompressorWebP(file, maxDim, quality);
+      if (blob.type === 'image/webp' && blob.size > 0 && blob.size <= maxBytes) {
+        return { blob, ext: 'webp' };
+      }
+    } catch {
+      break;
+    }
+  }
+  const canvas = await renderToCanvas(file, maxDim);
+  for (const quality of [0.76, 0.62, 0.48, 0.35]) {
+    const blob = await canvasToJpegBlob(canvas, quality);
+    if (blob.size <= maxBytes || quality === 0.35) {
+      return { blob, ext: 'jpg' };
+    }
+  }
+  return { blob: await canvasToJpegBlob(canvas, 0.35), ext: 'jpg' };
+}
+
+export async function compressPhotoToDataUrl(file: File, maxDim = 900, maxBytes = 140000): Promise<string> {
+  if (typeof window === 'undefined') throw new Error('Chỉ hỗ trợ trên trình duyệt.');
+  try {
+    // Base64 expands binary size by ~33%, so target ~72% of maxBytes for the binary blob
+    const { blob } = await compressPhotoToBlob(file, maxDim, Math.max(16000, Math.floor(maxBytes * 0.72)));
+    const dataUrl = await blobToDataUrl(blob);
+    if (dataUrl.length <= maxBytes) return dataUrl;
+  } catch {
+    // Fall back to direct Canvas JPEG encoding below
+  }
+  return compressCanvasJpegDataUrl(file, maxDim, maxBytes);
 }

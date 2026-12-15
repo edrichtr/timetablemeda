@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -12,6 +13,8 @@ import {
   LogOut,
   Menu,
   PackageOpen,
+  PanelLeftClose,
+  PanelLeftOpen,
   ShieldCheck,
   TrendingUp,
   UserX,
@@ -23,9 +26,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input, Label } from '@/components/ui/input';
+import { KpiCard } from '@/components/ui/kpi-card';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { isLowStockWarning, todayVietnam } from '@/lib/checklist-templates';
-import { assetPath } from '@/lib/constants';
+import { TIMEZONE, assetPath } from '@/lib/constants';
 import { WeekConfig } from '@/lib/cycle';
 import { createFirebaseClient, FirebaseApi } from '@/lib/firebase-service';
 import { RegistrationRecord, weekRegistrations } from '@/lib/scheduling';
@@ -33,6 +38,8 @@ import {
   ChecklistSubmission,
   PerformanceSummaryRow,
   StaffMember,
+  monthRange,
+  performanceSummaryRows,
 } from '@/lib/workforce-report';
 import {
   DEFAULT_ZALO_OPERATIONS,
@@ -44,11 +51,36 @@ import {
   safeWebhookUrl,
 } from '@/lib/zalo-flow';
 import { cn } from '@/lib/utils';
-import { ScheduleBoard } from './schedule-board';
-import { ChecklistsPanel } from './checklists-panel';
-import { PerformancePanel } from './performance-panel';
-import { ZaloPanel } from './zalo-panel';
-import { StaffPanel } from './staff-panel';
+
+const panelLoading = () => (
+  <div className="space-y-4">
+    <Skeleton className="h-32 w-full" />
+    <Skeleton className="h-64 w-full" />
+  </div>
+);
+
+const ScheduleBoard = dynamic(
+  () => import('./schedule-board').then(m => m.ScheduleBoard),
+  { ssr: false, loading: panelLoading },
+);
+const ChecklistsPanel = dynamic(
+  () => import('./checklists-panel').then(m => m.ChecklistsPanel),
+  { ssr: false, loading: panelLoading },
+);
+const PerformancePanel = dynamic(
+  () => import('./performance-panel').then(m => m.PerformancePanel),
+  { ssr: false, loading: panelLoading },
+);
+const ZaloPanel = dynamic(
+  () => import('./zalo-panel').then(m => m.ZaloPanel),
+  { ssr: false, loading: panelLoading },
+);
+const StaffPanel = dynamic(
+  () => import('./staff-panel').then(m => m.StaffPanel),
+  { ssr: false, loading: panelLoading },
+);
+
+const SIDEBAR_STORAGE_KEY = 'meda_v3_sidebar_collapsed';
 
 type AdminSection = 'schedule' | 'checklists' | 'performance' | 'zalo' | 'staff';
 
@@ -66,6 +98,7 @@ export function AdminShell() {
   const [isAdmin, setIsAdmin] = React.useState<boolean | null>(null);
   const [authError, setAuthError] = React.useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
 
   const [loginUser, setLoginUser] = React.useState('');
   const [loginPass, setLoginPass] = React.useState('');
@@ -78,11 +111,35 @@ export function AdminShell() {
   const [registrations, setRegistrations] = React.useState<RegistrationRecord[]>([]);
   const [staff, setStaff] = React.useState<StaffMember[]>([]);
   const [recentChecklists, setRecentChecklists] = React.useState<ChecklistSubmission[]>([]);
+  const [checklistConn, setChecklistConn] = React.useState<Record<string, unknown> | null>(null);
   const [archives, setArchives] = React.useState<Array<Record<string, unknown> & { id: string }>>([]);
   const [zaloPublic, setZaloPublic] = React.useState<ZaloPublicConfig>(() => normalizeZaloPublic(DEFAULT_ZALO_PUBLIC));
   const [zaloOps, setZaloOps] = React.useState<ZaloOperationsConfig>(() => normalizeZaloOperations(DEFAULT_ZALO_OPERATIONS));
   const [perfRows, setPerfRows] = React.useState<PerformanceSummaryRow[]>([]);
   const [emuQuery, setEmuQuery] = React.useState('');
+
+  const recentChecklistsRef = React.useRef<ChecklistSubmission[]>(recentChecklists);
+  recentChecklistsRef.current = recentChecklists;
+
+  React.useEffect(() => {
+    try {
+      setSidebarCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true');
+    } catch {
+      // Ignore storage access failures
+    }
+  }, []);
+
+  const toggleSidebar = React.useCallback(() => {
+    setSidebarCollapsed(prev => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage access failures
+      }
+      return next;
+    });
+  }, []);
 
   React.useEffect(() => {
     setEmuQuery(new URLSearchParams(window.location.search).get('emulators') === '1' ? '?emulators=1' : '');
@@ -99,6 +156,8 @@ export function AdminShell() {
       if (!user || user.isAnonymous) {
         setUid(null);
         setIsAdmin(false);
+        setChecklistConn(null);
+        setPerfRows([]);
         return;
       }
 
@@ -118,6 +177,7 @@ export function AdminShell() {
             client.watchState('schedule', s => setSchedule(s as typeof schedule)),
             client.watchStaff(list => setStaff(list)),
             client.watchRecentChecklists(list => setRecentChecklists(list)),
+            client.watchChecklistConnection(conn => setChecklistConn(conn), () => setChecklistConn(null)),
             client.watchArchives(list => setArchives(list)),
             client.watchZaloPublic(pub => setZaloPublic(normalizeZaloPublic(pub))),
           ];
@@ -143,6 +203,38 @@ export function AdminShell() {
     }
     return api.watchRoster(config.week, list => setRegistrations(list));
   }, [api, isAdmin, config?.week]);
+
+  const checklistStart = React.useMemo(() => {
+    if (!checklistConn || checklistConn.matchingEnabled === false) return null;
+    return Number(checklistConn.matchingSince ?? checklistConn.activatedAt) || null;
+  }, [checklistConn]);
+
+  React.useEffect(() => {
+    if (!api || !isAdmin || staff.length === 0) return;
+    let cancelled = false;
+    const currentMonth = new Intl.DateTimeFormat('sv-SE', { timeZone: TIMEZONE }).format(new Date()).slice(0, 7);
+    const range = monthRange(currentMonth);
+    if (!range) return;
+
+    api.performance(range)
+      .then(data => {
+        if (cancelled) return;
+        const mergedSubs: ChecklistSubmission[] = [...(data.submissions || [])];
+        const knownIds = new Set(mergedSubs.map(s => s.id).filter(Boolean));
+        for (const s of recentChecklistsRef.current) {
+          if (!s.id || !knownIds.has(s.id)) mergedSubs.push(s);
+        }
+        const computed = performanceSummaryRows(staff, { ...data, submissions: mergedSubs }, range, checklistStart);
+        setPerfRows(computed);
+      })
+      .catch(() => {
+        // Keep fallback value if preloading fails
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, isAdmin, staff, checklistStart, recentChecklists.length]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -250,16 +342,45 @@ export function AdminShell() {
   return (
     <div className="min-h-screen flex bg-background">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r bg-card">
-        <div className="flex h-15 items-center gap-2.5 border-b px-4">
-          <img src={assetPath('/me-da.jpg')} alt="Mê Đá" className="h-9 w-9 rounded-lg object-cover border shrink-0" />
-          <div className="min-w-0">
-            <div className="font-bold text-sm truncate">Mê Đá Workspace</div>
-            <div className="text-[11px] text-muted-foreground truncate">SaaS v3 · Admin</div>
+      <aside
+        className={cn(
+          'hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 border-r bg-card transition-all duration-200',
+          sidebarCollapsed ? 'lg:w-20' : 'lg:w-64',
+        )}
+      >
+        <div
+          className={cn(
+            'flex h-15 items-center border-b',
+            sidebarCollapsed ? 'justify-center gap-1 px-1.5' : 'justify-between gap-2 px-4',
+          )}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={assetPath('/me-da.jpg')}
+              alt="Mê Đá"
+              className={cn('rounded-lg object-cover border shrink-0', sidebarCollapsed ? 'h-8 w-8' : 'h-9 w-9')}
+            />
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="font-bold text-sm truncate">Mê Đá Workspace</div>
+                <div className="text-[11px] text-muted-foreground truncate">SaaS v3 · Admin</div>
+              </div>
+            )}
           </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={toggleSidebar}
+            aria-label={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+            title={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+            className={cn('shrink-0', sidebarCollapsed ? 'h-7 w-7' : 'h-8 w-8')}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </Button>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className={cn('flex-1 space-y-1', sidebarCollapsed ? 'p-2' : 'p-3')}>
           {NAV_ITEMS.map(item => {
             const Icon = item.icon;
             const active = section === item.id;
@@ -268,32 +389,44 @@ export function AdminShell() {
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
+                title={sidebarCollapsed ? item.label : undefined}
                 className={cn(
-                  'flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer',
+                  'flex w-full items-center rounded-xl py-2.5 text-sm font-medium transition-colors cursor-pointer',
+                  sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3',
                   active
                     ? 'bg-primary text-primary-foreground shadow-xs'
                     : 'text-muted-foreground hover:bg-secondary/70 hover:text-foreground',
                 )}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className={cn(sidebarCollapsed && 'sr-only')}>{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="border-t p-3 space-y-2">
-          <Button asChild variant="outline" className="w-full justify-start" size="sm">
+        <div className={cn('border-t space-y-2', sidebarCollapsed ? 'p-2' : 'p-3')}>
+          <Button
+            asChild
+            variant="outline"
+            className={cn('w-full', sidebarCollapsed ? 'justify-center px-2' : 'justify-start')}
+            size="sm"
+            title={sidebarCollapsed ? 'Giao diện Nhân viên' : undefined}
+          >
             <Link href={`/${emuQuery}`}>
-              <Home className="h-4 w-4" />
-              Giao diện Nhân viên
+              <Home className="h-4 w-4 shrink-0" />
+              <span className={cn(sidebarCollapsed && 'sr-only')}>Giao diện Nhân viên</span>
             </Link>
           </Button>
           <Button
             type="button"
             variant="ghost"
-            className="w-full justify-start text-destructive hover:text-destructive"
+            className={cn(
+              'w-full text-destructive hover:text-destructive',
+              sidebarCollapsed ? 'justify-center px-2' : 'justify-start',
+            )}
             size="sm"
+            title={sidebarCollapsed ? `Đăng xuất (${uid?.slice(0, 6)})` : undefined}
             onClick={async () => {
               if (api) {
                 await api.logout();
@@ -301,14 +434,14 @@ export function AdminShell() {
               }
             }}
           >
-            <LogOut className="h-4 w-4" />
-            Đăng xuất ({uid?.slice(0, 6)})
+            <LogOut className="h-4 w-4 shrink-0" />
+            <span className={cn(sidebarCollapsed && 'sr-only')}>Đăng xuất ({uid?.slice(0, 6)})</span>
           </Button>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+      <div className={cn('flex-1 flex flex-col min-w-0 lg:transition-[padding-left] lg:duration-200', sidebarCollapsed ? 'lg:pl-20' : 'lg:pl-64')}>
         <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-2 border-b bg-card/90 backdrop-blur-md px-4 lg:px-6">
           <div className="flex items-center gap-2 min-w-0">
             <Button
@@ -367,56 +500,37 @@ export function AdminShell() {
           </div>
         )}
 
-        <main className="flex-1 px-4 py-5 lg:px-6 space-y-5 max-w-7xl w-full mx-auto">
+        <main className="flex-1 px-4 py-5 lg:px-6 space-y-5 max-w-7xl w-full min-w-0 mx-auto">
           {/* 4 Top KPI Cards */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Card>
-              <CardContent className="p-4 flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs text-muted-foreground">Trễ &gt;30p hôm nay</p>
-                  <p className="text-2xl font-bold mt-0.5">{kpis.lateCount}</p>
-                </div>
-                <div className={cn('h-10 w-10 rounded-xl flex items-center justify-center', kpis.lateCount > 0 ? 'bg-destructive/15 text-destructive' : 'bg-secondary text-muted-foreground')}>
-                  <AlertTriangle className="h-5 w-5" />
-                </div>
-              </CardContent>
-            </Card>
+            <KpiCard
+              title="Trễ >30p hôm nay"
+              value={kpis.lateCount}
+              icon={<AlertTriangle />}
+              tone={kpis.lateCount > 0 ? 'danger' : 'default'}
+            />
 
-            <Card>
-              <CardContent className="p-4 flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs text-muted-foreground">Cảnh báo sắp hết NL</p>
-                  <p className="text-2xl font-bold mt-0.5">{kpis.lowStockCount}</p>
-                </div>
-                <div className={cn('h-10 w-10 rounded-xl flex items-center justify-center', kpis.lowStockCount > 0 ? 'bg-amber-500/15 text-amber-600' : 'bg-secondary text-muted-foreground')}>
-                  <PackageOpen className="h-5 w-5" />
-                </div>
-              </CardContent>
-            </Card>
+            <KpiCard
+              title="Cảnh báo sắp hết NL"
+              value={kpis.lowStockCount}
+              icon={<PackageOpen />}
+              tone={kpis.lowStockCount > 0 ? 'warning' : 'default'}
+            />
 
-            <Card>
-              <CardContent className="p-4 flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs text-muted-foreground">Chưa ĐK tuần hiện tại</p>
-                  <p className="text-2xl font-bold mt-0.5">{kpis.missingRegCount}</p>
-                </div>
-                <div className="h-10 w-10 rounded-xl bg-secondary text-primary flex items-center justify-center">
-                  <UserX className="h-5 w-5" />
-                </div>
-              </CardContent>
-            </Card>
+            <KpiCard
+              title="Chưa ĐK tuần hiện tại"
+              value={kpis.missingRegCount}
+              icon={<UserX />}
+              tone={kpis.missingRegCount > 0 ? 'warning' : 'primary'}
+            />
 
-            <Card>
-              <CardContent className="p-4 flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs text-muted-foreground">Hiệu suất TB tháng</p>
-                  <p className="text-2xl font-bold mt-0.5">{kpis.avgScore != null ? `${kpis.avgScore}đ` : '—'}</p>
-                </div>
-                <div className="h-10 w-10 rounded-xl bg-primary/12 text-primary flex items-center justify-center">
-                  <TrendingUp className="h-5 w-5" />
-                </div>
-              </CardContent>
-            </Card>
+            <KpiCard
+              title="Hiệu suất TB tháng"
+              value={kpis.avgScore != null ? `${kpis.avgScore}đ` : '—'}
+              icon={<TrendingUp />}
+              tone={kpis.avgScore == null ? 'default' : kpis.avgScore >= 80 ? 'success' : kpis.avgScore >= 60 ? 'warning' : 'danger'}
+              progress={kpis.avgScore ?? undefined}
+            />
           </div>
 
           {api && section === 'schedule' && (

@@ -1,7 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query';
 import { ColumnDef } from '@tanstack/react-table';
+import type { DocumentSnapshot } from 'firebase/firestore';
 import { ExternalLink, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -10,8 +12,9 @@ import { Badge } from '@/components/ui/badge';
 import { Input, Label } from '@/components/ui/input';
 import { DataTable } from '@/components/ui/data-table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SHIFTS } from '@/lib/constants';
-import { isLowStockWarning } from '@/lib/checklist-templates';
+import { isLowStockWarning, todayVietnam } from '@/lib/checklist-templates';
 import {
   CUOI_CA_HEADERS,
   DAU_CA_HEADERS,
@@ -24,7 +27,8 @@ import {
 } from '@/lib/sheets-export';
 import { fmtDateTime } from '@/lib/utils';
 import type { FirebaseApi } from '@/lib/firebase-service';
-import type { ChecklistSubmission } from '@/lib/workforce-report';
+import { ChecklistSubmission, monthRange } from '@/lib/workforce-report';
+import { ChecklistTemplateEditor } from './checklist-template-editor';
 
 interface ChecklistsPanelProps {
   api: FirebaseApi;
@@ -33,12 +37,29 @@ interface ChecklistsPanelProps {
   webhookSecret?: string;
 }
 
-export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: ChecklistsPanelProps) {
+function isRenderablePhotoUrl(url: string | undefined): url is string {
+  return Boolean(
+    url &&
+      (url.startsWith('data:image/') ||
+        url.startsWith('https://firebasestorage.googleapis.com/') ||
+        url.startsWith('https://storage.googleapis.com/')),
+  );
+}
+
+function isDrivePhotoUrl(url: string | undefined): url is string {
+  return Boolean(url && url.startsWith('https://drive.google.com/'));
+}
+
+function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }: ChecklistsPanelProps) {
   const [filterType, setFilterType] = React.useState<'all' | 'dau_ca' | 'cuoi_ca' | 'late' | 'low_stock'>('all');
+  const [month, setMonth] = React.useState('');
   const [selectedSub, setSelectedSub] = React.useState<ChecklistSubmission | null>(null);
   const [sheetInput, setSheetInput] = React.useState('');
   const [sheetMeta, setSheetMeta] = React.useState<{ sheetId?: string; lastSyncedAt?: number; lastSyncedCount?: number } | null>(null);
   const [syncing, setSyncing] = React.useState(false);
+
+  const currentMonth = React.useMemo(() => todayVietnam().slice(0, 7), []);
+  const range = React.useMemo(() => monthRange(month), [month]);
 
   React.useEffect(() => {
     return api.watchSheetsConfig(cfg => {
@@ -47,15 +68,55 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
     });
   }, [api]);
 
+  const {
+    data: pagedData,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isLoading: isLoadingMonth,
+    isError: isMonthError,
+  } = useInfiniteQuery({
+    queryKey: ['checklist-responses', month],
+    enabled: Boolean(range),
+    initialPageParam: null as DocumentSnapshot | null,
+    queryFn: ({ pageParam }) => api.checklistResponses(range!, pageParam),
+    getNextPageParam: last => last.next ?? undefined,
+  });
+
+  const mergedSubmissions = React.useMemo(() => {
+    if (!range) return submissions;
+    const startMs = Date.parse(range.firstDay + 'T00:00:00+07:00');
+    const endMs = Date.parse(range.nextMonth + 'T00:00:00+07:00');
+    const byId = new Map<string, ChecklistSubmission>();
+    const keyOf = (s: ChecklistSubmission) =>
+      s.id || `${s.employee}|${s.date}|${s.shift}|${s.submittedAt}`;
+
+    for (const s of submissions) {
+      const inRange = Number.isFinite(s.submittedAt)
+        ? s.submittedAt >= startMs && s.submittedAt < endMs
+        : Boolean(s.date && s.date >= range.firstDay && s.date < range.nextMonth);
+      if (inRange) byId.set(keyOf(s), s);
+    }
+
+    for (const page of pagedData?.pages || []) {
+      for (const s of page.responses) {
+        const key = keyOf(s);
+        if (!byId.has(key)) byId.set(key, s);
+      }
+    }
+
+    return [...byId.values()].sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+  }, [range, submissions, pagedData]);
+
   const filtered = React.useMemo(() => {
-    return submissions.filter(s => {
+    return mergedSubmissions.filter(s => {
       if (filterType === 'dau_ca') return s.reportType === 'dau_ca';
       if (filterType === 'cuoi_ca') return s.reportType !== 'dau_ca';
       if (filterType === 'late') return s.status === 'late';
       if (filterType === 'low_stock') return isLowStockWarning(s.lowStockAlert);
       return true;
     });
-  }, [submissions, filterType]);
+  }, [mergedSubmissions, filterType]);
 
   const columns: ColumnDef<ChecklistSubmission>[] = React.useMemo(() => [
     {
@@ -75,7 +136,7 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
       header: 'Loại phiếu',
       cell: ({ row }) => (
         <Badge variant={row.original.reportType === 'dau_ca' ? 'default' : 'secondary'}>
-          {row.original.reportType === 'dau_ca' ? 'Đầu ca' : 'Cuối ca'}
+          {row.original.reportType === 'dau_ca' ? 'Đầu ca' : row.original.reportType === 'custom' ? 'Tuỳ chỉnh' : 'Cuối ca'}
         </Badge>
       ),
     },
@@ -151,8 +212,8 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
       }
       const res = await syncToGoogleSheetWebhook(relayUrl, webhookSecret, {
         sheetId: id,
-        month: new Date().toISOString().slice(0, 7),
-        submissions,
+        month: month || currentMonth,
+        submissions: mergedSubmissions,
       });
       toast.success(`Đã đồng bộ ${res.added} dòng mới sang Google Sheet ✓`);
     } catch (err) {
@@ -216,7 +277,7 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
               size="sm"
               variant="secondary"
               onClick={() => {
-                const rows = submissions.filter(s => s.reportType === 'dau_ca').map(submissionToDauCaRow);
+                const rows = mergedSubmissions.filter(s => s.reportType === 'dau_ca').map(submissionToDauCaRow);
                 downloadCsv('MeDa_Checklist_DauCa.csv', DAU_CA_HEADERS, rows);
                 toast.success('Đã tải CSV Checklist Đầu ca ✓');
               }}
@@ -229,7 +290,7 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
               size="sm"
               variant="secondary"
               onClick={() => {
-                const rows = submissions.filter(s => s.reportType !== 'dau_ca').map(submissionToCuoiCaRow);
+                const rows = mergedSubmissions.filter(s => s.reportType !== 'dau_ca').map(submissionToCuoiCaRow);
                 downloadCsv('MeDa_Checklist_CuoiCa.csv', CUOI_CA_HEADERS, rows);
                 toast.success('Đã tải CSV Checklist Cuối ca ✓');
               }}
@@ -243,10 +304,46 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
 
       <Card>
         <CardHeader>
-          <CardTitle>Danh sách Phiếu Checklist đã nộp ({filtered.length})</CardTitle>
-          <CardDescription>Bấm vào từng dòng để xem toàn bộ câu trả lời và ảnh chụp thực tế</CardDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle>Danh sách Phiếu Checklist đã nộp ({filtered.length})</CardTitle>
+              <CardDescription>Bấm vào từng dòng để xem toàn bộ câu trả lời và ảnh chụp thực tế</CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={month === '' ? 'default' : 'outline'}
+                onClick={() => setMonth('')}
+              >
+                Gần đây
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={month === currentMonth ? 'default' : 'outline'}
+                onClick={() => setMonth(currentMonth)}
+              >
+                Tháng này
+              </Button>
+              <Input
+                aria-label="Lọc theo tháng"
+                type="month"
+                value={month}
+                onChange={e => setMonth(e.target.value)}
+                className="w-40 h-8 text-xs"
+              />
+            </div>
+          </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
+          {range && isLoadingMonth && mergedSubmissions.length === 0 && (
+            <p className="text-xs text-muted-foreground">Đang tải dữ liệu phiếu tháng {month}…</p>
+          )}
+          {isMonthError && (
+            <p className="text-xs text-destructive">Không tải được danh sách phân trang tháng {month}.</p>
+          )}
+
           <DataTable
             columns={columns}
             data={filtered}
@@ -276,6 +373,20 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
               </div>
             }
           />
+
+          {range && hasNextPage && (
+            <div className="flex justify-center pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isFetchingNextPage}
+                onClick={() => fetchNextPage()}
+              >
+                {isFetchingNextPage ? 'Đang tải thêm…' : 'Tải thêm phiếu cũ'}
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -290,18 +401,19 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
                 </div>
               </DialogHeader>
               <div className="space-y-3">
-                {Array.isArray(selectedSub.photos) && selectedSub.photos.some(p => p.dataUrl) && (
+                {Array.isArray(selectedSub.photos) && selectedSub.photos.some(p => p.dataUrl || p.note) && (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {selectedSub.photos.map((p, idx) => (
                       <div key={idx} className="rounded-xl border p-2 space-y-1">
                         <div className="text-xs font-medium">{p.label}</div>
-                        {p.dataUrl && p.dataUrl.startsWith('data:image/') ? (
+                        {isRenderablePhotoUrl(p.dataUrl) ? (
                           <img src={p.dataUrl} alt={p.label} className="max-h-48 w-full rounded-lg object-cover" />
-                        ) : p.dataUrl ? (
+                        ) : isDrivePhotoUrl(p.dataUrl) ? (
                           <a href={p.dataUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
                             Mở ảnh trên Google Drive ↗
                           </a>
                         ) : null}
+                        {p.note && <div className="text-xs text-muted-foreground">{p.note}</div>}
                       </div>
                     ))}
                   </div>
@@ -330,5 +442,28 @@ export function ChecklistsPanel({ api, submissions, relayUrl, webhookSecret }: C
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export function ChecklistsPanel(props: ChecklistsPanelProps) {
+  const [queryClient] = React.useState(() => new QueryClient());
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <Tabs defaultValue="submissions">
+        <TabsList>
+          <TabsTrigger value="submissions">Phiếu đã nộp</TabsTrigger>
+          <TabsTrigger value="templates">Cấu hình mẫu Checklist</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="submissions">
+          <ChecklistsSubmissionsView {...props} />
+        </TabsContent>
+
+        <TabsContent value="templates">
+          <ChecklistTemplateEditor api={props.api} />
+        </TabsContent>
+      </Tabs>
+    </QueryClientProvider>
   );
 }

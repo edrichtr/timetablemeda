@@ -1,21 +1,32 @@
 'use client';
 
 import * as React from 'react';
-import { CalendarCheck2, CheckCircle2, Clock, FileCheck2 } from 'lucide-react';
+import { CalendarCheck2, CheckCircle2, Clock, Cloud, CloudOff, FileCheck2, RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { DAY_NAMES, SHIFTS } from '@/lib/constants';
 import { WeekConfig } from '@/lib/cycle';
-import { dayDate, fmtDateTime, fmtDayMonth } from '@/lib/utils';
+import { cn, dayDate, fmtDateTime, fmtDayMonth } from '@/lib/utils';
 import type { LocalSubmittedItem } from './checklist-drawer';
 
 interface HistoryViewProps {
   config: WeekConfig | null;
   myReg: Record<string, unknown> | null;
   submittedHistory: LocalSubmittedItem[];
+  pendingCount?: number;
+  onSyncNow?: () => void;
+  syncing?: boolean;
 }
 
-export function HistoryView({ config, myReg, submittedHistory }: HistoryViewProps) {
+export function HistoryView({
+  config,
+  myReg,
+  submittedHistory,
+  pendingCount = 0,
+  onSyncNow,
+  syncing = false,
+}: HistoryViewProps) {
   const regSlots = React.useMemo(() => {
     if (!config?.week || !myReg?.slots || typeof myReg.slots !== 'object') return [];
     const slotMap = myReg.slots as Record<string, boolean>;
@@ -66,6 +77,28 @@ export function HistoryView({ config, myReg, submittedHistory }: HistoryViewProp
           </CardTitle>
         </CardHeader>
         <CardContent>
+          {pendingCount > 0 && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs">
+              <div className="flex items-center gap-2 font-medium text-amber-900 dark:text-amber-200">
+                <CloudOff className="h-4 w-4 shrink-0" />
+                <span>Có {pendingCount} phiếu checklist đang chờ đồng bộ mạng.</span>
+              </div>
+              {onSyncNow && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={onSyncNow}
+                  disabled={syncing}
+                  className="h-7 text-xs"
+                >
+                  <RefreshCw className={cn('h-3 w-3', syncing && 'animate-spin')} />
+                  {syncing ? 'Đang đồng bộ…' : 'Đồng bộ ngay'}
+                </Button>
+              )}
+            </div>
+          )}
+
           {submittedHistory.length ? (
             <div className="space-y-2.5">
               {submittedHistory.map(item => {
@@ -74,11 +107,24 @@ export function HistoryView({ config, myReg, submittedHistory }: HistoryViewProp
                   <div key={item.id} className="rounded-xl border bg-background/50 p-3 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <strong className="text-sm">{item.templateTitle}</strong>
-                      {item.status === 'late' ? (
-                        <Badge variant="destructive">Muộn +{item.lateMinutes}p</Badge>
-                      ) : (
-                        <Badge variant="success">Đúng hạn</Badge>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {item.syncStatus === 'pending' ? (
+                          <Badge variant="warning">
+                            <CloudOff className="h-3 w-3" />
+                            Chờ đồng bộ mạng
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline">
+                            <Cloud className="h-3 w-3 text-primary" />
+                            Đã đồng bộ
+                          </Badge>
+                        )}
+                        {item.status === 'late' ? (
+                          <Badge variant="destructive">Muộn +{item.lateMinutes}p</Badge>
+                        ) : (
+                          <Badge variant="success">Đúng hạn</Badge>
+                        )}
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                       <span>{item.employee}{item.matchedCode ? ` (${item.matchedCode})` : ''}</span>

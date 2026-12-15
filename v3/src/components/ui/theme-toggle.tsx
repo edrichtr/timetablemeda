@@ -4,21 +4,35 @@ import * as React from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { Button } from './button';
 
+const THEME_STORAGE_KEY = 'meda_v3_theme';
+
 export function ThemeToggle() {
   const [dark, setDark] = React.useState(false);
 
   React.useEffect(() => {
-    const saved = localStorage.getItem('meda_v3_theme');
-    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    const isDark = saved ? saved === 'dark' : Boolean(prefersDark);
-    document.documentElement.classList.toggle('dark', isDark);
-    setDark(isDark);
+    setDark(document.documentElement.classList.contains('dark'));
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== THEME_STORAGE_KEY) return;
+      const isDark = event.newValue
+        ? event.newValue === 'dark'
+        : Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+      document.documentElement.classList.toggle('dark', isDark);
+      setDark(isDark);
+    };
+
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   const toggle = () => {
     const next = !dark;
     document.documentElement.classList.toggle('dark', next);
-    localStorage.setItem('meda_v3_theme', next ? 'dark' : 'light');
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next ? 'dark' : 'light');
+    } catch {
+      // Ignore storage quota or private-mode access errors
+    }
     setDark(next);
   };
 

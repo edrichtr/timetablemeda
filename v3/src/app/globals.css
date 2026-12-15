@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -23,6 +24,11 @@
   --border: #ddd0ba;
   --input: #d4c5aa;
   --ring: #2f5d50;
+  --chart-1: #2f5d50;
+  --chart-2: #d9a441;
+  --chart-3: #b5482a;
+  --chart-4: #4d7c8a;
+  --chart-5: #8c6b4f;
   --radius: 0.75rem;
 }
 
@@ -47,6 +53,11 @@
   --border: #423326;
   --input: #4a3a2c;
   --ring: #4c8c79;
+  --chart-1: #4c8c79;
+  --chart-2: #e4b252;
+  --chart-3: #d46546;
+  --chart-4: #6ca0b0;
+  --chart-5: #b9936c;
 }
 
 @theme inline {
@@ -69,6 +80,11 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
   --font-sans: var(--font-be-vietnam), ui-sans-serif, system-ui, -apple-system, sans-serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);

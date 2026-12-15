@@ -194,7 +194,7 @@ export const DEFAULT_CHECKLIST_TEMPLATES: ChecklistTemplate[] = [
 
 const VALID_TYPES = new Set<ChecklistItemType>(['status', 'text', 'photo', 'number', 'multi']);
 const VALID_SHIFTS = new Set<string>(SHIFTS.map(([code]) => code));
-const SAFE_IMAGE_URL = /^(?:data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+|https:\/\/drive\.google\.com\/open\?id=[A-Za-z0-9_-]+)$/;
+const SAFE_IMAGE_URL = /^(?:data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+|https:\/\/drive\.google\.com\/open\?id=[A-Za-z0-9_-]+|https:\/\/(?:firebasestorage\.googleapis\.com|storage\.googleapis\.com)\/[^\s"'<>]+)$/;
 
 export function isSafePhotoUrl(url: unknown): url is string {
   return typeof url === 'string' && SAFE_IMAGE_URL.test(url);

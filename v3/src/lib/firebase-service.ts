@@ -19,6 +19,9 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   connectFirestoreEmulator,
   doc,
   collection,
@@ -42,6 +45,7 @@ import {
   Query,
   Transaction,
 } from 'firebase/firestore';
+import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { ADMIN_LOGIN_EMAIL, FIREBASE_CONFIG } from './constants';
 import {
   AutoSchedule,
@@ -93,10 +97,18 @@ function getAppContext(mode: AppMode) {
     auth = initializeAuth(app, {
       persistence: mode === 'admin' ? browserSessionPersistence : browserLocalPersistence,
     });
-    db = getFirestore(app);
     if (localTest) {
+      db = getFirestore(app);
       connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
       connectFirestoreEmulator(db, '127.0.0.1', 8080);
+    } else {
+      try {
+        db = initializeFirestore(app, {
+          localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        });
+      } catch {
+        db = getFirestore(app);
+      }
     }
   }
   const ctx = { app, auth, db };
@@ -108,12 +120,13 @@ function listen<T>(
   target: DocumentReference<DocumentData> | Query<DocumentData>,
   next: (snap: T) => void,
   error?: (err: Error) => void,
+  { allowCache = false }: { allowCache?: boolean } = {},
 ) {
   return onSnapshot(
     target as unknown as DocumentReference<DocumentData>,
     { includeMetadataChanges: true },
     snap => {
-      if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
+      if (allowCache || (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites)) {
         next(snap as unknown as T);
       }
     },
@@ -292,6 +305,7 @@ export function createFirebaseClient(mode: AppMode) {
 
   return {
     getCurrentUid: () => auth.currentUser?.uid || null,
+    getCurrentEmail: () => auth.currentUser?.email || '',
     onAuth: (callback: (user: User | null) => void) => onAuthStateChanged(auth, callback),
     startEmployee: () => signInAnonymously(auth),
     async nextEmployee() {
@@ -323,7 +337,7 @@ export function createFirebaseClient(mode: AppMode) {
     watchRole: (uid: string, next: (data: { role?: string; legacyRegistrationId?: string }) => void, error?: (err: Error) => void) =>
       listen<DocumentSnapshot>(doc(db, 'meda_roles', uid), s => next((s.data() as { role?: string; legacyRegistrationId?: string }) || {}), error),
     watchState: <T = Record<string, unknown>>(key: string, next: (data: T | null) => void, error?: (err: Error) => void) =>
-      listen<DocumentSnapshot>(stateDoc(key), s => next((s.data() as T) || null), error),
+      listen<DocumentSnapshot>(stateDoc(key), s => next((s.data() as T) || null), error, { allowCache: true }),
     watchRoster: (week: string, next: (list: RegistrationRecord[]) => void, error?: (err: Error) => void) =>
       listen<{ docs: DocumentSnapshot[] }>(byWeek(week), s => next(s.docs.map(d => cleanRegistration({ ...d.data(), id: d.id }))), error),
     watchMine: (id: string, next: (data: Record<string, unknown> | null) => void, error?: (err: Error) => void) =>
@@ -385,13 +399,52 @@ export function createFirebaseClient(mode: AppMode) {
     watchChecklistConnection: (next: (data: Record<string, unknown> | null) => void, error?: (err: Error) => void) =>
       listen<DocumentSnapshot>(doc(db, 'meda_operations', 'checklist'), snap => next((snap.data() as Record<string, unknown>) || null), error),
     watchChecklistTemplates: (next: (templates: ChecklistTemplate[] | null) => void, error?: (err: Error) => void) =>
-      listen<DocumentSnapshot>(stateDoc('checklistTemplates'), s => next((s.data()?.templates as ChecklistTemplate[]) || null), error),
+      listen<DocumentSnapshot>(stateDoc('checklistTemplates'), s => next((s.data()?.templates as ChecklistTemplate[]) || null), error, { allowCache: true }),
     saveChecklistTemplates: (templates: ChecklistTemplate[]) =>
       setDoc(stateDoc('checklistTemplates'), { templates, updatedAt: Date.now() }),
     async submitWebChecklist(payload: Record<string, unknown>) {
       const ref = doc(collection(db, 'meda_checklist_submissions'));
       await setDoc(ref, payload);
       return ref.id;
+    },
+    watchMyChecklists: (uid: string, next: (list: ChecklistSubmission[]) => void, error?: (err: Error) => void) =>
+      listen<{ docs: DocumentSnapshot[] }>(
+        query(collection(db, 'meda_checklist_submissions'), where('owner', '==', uid), limit(60)),
+        snap =>
+          next(
+            snap.docs
+              .map(d => ({ ...(d.data() as ChecklistSubmission), id: d.id }))
+              .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0))
+              .slice(0, 30),
+          ),
+        error,
+      ),
+    async uploadChecklistPhoto(uid: string, blob: Blob, ext = 'webp'): Promise<string | null> {
+      if (isLocalEmulatorMode() || !uid) return null;
+      const cleanExt = ext.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'webp';
+      const randomPart = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8)
+        : Math.random().toString(36).slice(2, 10);
+      const fileName = `${Date.now()}-${randomPart}.${cleanExt}`;
+      const contentType = blob.type && blob.type.startsWith('image/')
+        ? blob.type
+        : `image/${cleanExt === 'jpg' ? 'jpeg' : cleanExt}`;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const storage = getStorage(app);
+        const storageRef = ref(storage, `checklists/${uid}/${fileName}`);
+        const uploadPromise = uploadBytes(storageRef, blob, { contentType })
+          .then(snap => getDownloadURL(snap.ref))
+          .catch(() => null);
+        const timeoutPromise = new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), 8000);
+        });
+        return await Promise.race([uploadPromise, timeoutPromise]);
+      } catch {
+        return null;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     },
     watchRecentChecklists: (next: (list: ChecklistSubmission[]) => void, error?: (err: Error) => void) =>
       listen<{ docs: DocumentSnapshot[] }>(
@@ -446,7 +499,7 @@ export function createFirebaseClient(mode: AppMode) {
     saveSheetsConfig: (config: { sheetId: string; lastSyncedAt?: number; lastSyncedCount?: number }) =>
       setDoc(doc(db, 'meda_operations', 'sheets'), { ...config, updatedAt: Date.now() }),
     watchZaloPublic: (next: (data: Partial<ZaloPublicConfig> | null) => void, error?: (err: Error) => void) =>
-      listen<DocumentSnapshot>(stateDoc('zaloPublic'), s => next((s.data() as Partial<ZaloPublicConfig>) || null), error),
+      listen<DocumentSnapshot>(stateDoc('zaloPublic'), s => next((s.data() as Partial<ZaloPublicConfig>) || null), error, { allowCache: true }),
     saveZaloPublic: (config: ZaloPublicConfig) =>
       setDoc(stateDoc('zaloPublic'), {
         enabled: config.enabled !== false,

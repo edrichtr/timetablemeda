@@ -216,6 +216,16 @@ assert.equal((await getDoc(doc(adminClient, 'zalo_vault/' + vaultDocId))).exists
 console.log('PASS membership, least-privilege access, cancel-delete rules, zalo_vault isolation and legacy ownership');
 
 await mkdir('test-results', { recursive: true });
+const screenshotDir = process.env.MEDA_SCREENSHOT_DIR || '';
+if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+async function snap(page, filename) {
+  if (!screenshotDir) return;
+  await page.screenshot({ path: join(screenshotDir, filename), fullPage: true });
+}
+const swResponse = await fetch(site + '/sw.js');
+assert.equal(swResponse.status, 200);
+const swBody = await swResponse.text();
+assert.ok(swBody.includes('precacheAndRoute') && !swBody.includes('DejaVuSans.ttf'), 'sw.js must precache app shell and exclude DejaVuSans.ttf');
 const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome', headless: true });
 const issues = [];
 
@@ -336,6 +346,31 @@ try {
   assert.equal(webChecklists[0].get('source'), 'web');
   assert.equal(webChecklists[0].get('templateId'), 'dau_ca');
 
+  // Verify employee can read own checklist submission but cannot read another employee's submission
+  const ownChecklistRef = doc(staff, 'meda_checklist_submissions/own-read-check');
+  await setDoc(ownChecklistRef, {
+    source: 'web',
+    owner: staffUid,
+    templateId: 'dau_ca',
+    templateTitle: 'Checklist Kiểm tra quyền đọc',
+    employee: 'NV Quyền Riêng',
+    matchedCode: null,
+    date: week,
+    shift: 'C',
+    submittedAt: Date.now(),
+    receivedAt: Date.now(),
+    status: 'on-time',
+    assessment: { completed: 1, incomplete: 0 },
+    answers: [{ label: 'Kiểm tra', type: 'MULTIPLE_CHOICE', value: 'Đạt' }],
+  });
+  assert.equal((await getDoc(ownChecklistRef)).get('owner'), staffUid);
+  await denied(getDoc(doc(staff, 'meda_checklist_submissions/' + webChecklists[0].id)));
+  await db.doc('meda_checklist_submissions/own-read-check').delete();
+
+  await navEmp(emp, 'Hôm nay').click();
+  await emp.getByText('Chào ' + fullName).waitFor();
+  await snap(emp, 'employee-today.png');
+
   // Shared device handoff ("Người tiếp theo") + Cancellation ("Hủy đơn")
   await navEmp(emp, 'Đăng ký ca').click();
   emp.once('dialog', d => d.accept());
@@ -362,6 +397,7 @@ try {
   // Admin: Xếp lịch & Mở đơn -> save perSlot -> lock -> publish -> PDF (current & 147-person archive)
   await navAdmin(manager, 'Xếp lịch & Mở đơn').click();
   await manager.getByText(fullName).first().waitFor();
+  await snap(manager, 'admin-schedule.png');
   await manager.locator('#v3-per-slot').fill('4');
   await manager.getByRole('button', { name: 'Lưu định mức' }).click();
   await manager.getByText('Đã lưu định mức 4 nhân viên/ca ✓').waitFor();
@@ -388,7 +424,21 @@ try {
   await denied(getDoc(doc(staff, 'meda_publications/' + week)));
 
   await manager.setViewportSize({ width: 360, height: 740 });
-  assert.ok(await manager.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const layoutCheck = await manager.evaluate(() => {
+    const sw = document.documentElement.scrollWidth;
+    const iw = innerWidth;
+    const offenders = sw > iw
+      ? [...document.querySelectorAll('*')]
+        .filter(el => el.getBoundingClientRect().right > iw + 1)
+        .slice(0, 5)
+        .map(el => `${el.tagName}.${String(el.className || '').slice(0, 60)} right=${Math.round(el.getBoundingClientRect().right)}`)
+      : [];
+    return { sw, iw, offenders };
+  });
+  assert.ok(
+    layoutCheck.sw <= layoutCheck.iw,
+    `Mobile overflow at 360px: scrollWidth=${layoutCheck.sw} > innerWidth=${layoutCheck.iw} (${layoutCheck.offenders.join('; ')})`,
+  );
   await manager.setViewportSize({ width: 1280, height: 800 });
 
   const currentPdf = await pdfDownload(manager, manager.getByRole('button', { name: 'Xuất PDF' }), 'test-results/current-week.pdf');
@@ -396,6 +446,7 @@ try {
   assert.ok(currentPdf.join(' ').includes(fullName));
 
   await navAdmin(manager, 'Nhân sự & Lưu trữ').click();
+  await manager.getByText('Đổi mật khẩu / Email quản trị').waitFor();
   const archiveRow = manager.locator('div.divide-y > div', { hasText: 'Tuần ' + oldWeek });
   const pages = await pdfDownload(manager, archiveRow.getByRole('button', { name: 'Xuất PDF' }), 'test-results/archived-week.pdf');
   assert.ok(pages.length > 3);
@@ -573,6 +624,7 @@ async function checkOperations(manager) {
   const secondRow = manager.locator('tbody tr', { hasText: 'NV02' });
   await firstRow.getByText('88/100').waitFor();
   await secondRow.getByText('45/100').waitFor();
+  await snap(manager, 'admin-performance.png');
 
   // Verify v3 ChecklistsPanel renders submissions cleanly and escapes HTML/XSS payloads
   const batch = db.batch();
@@ -594,6 +646,10 @@ async function checkOperations(manager) {
   await detailDialog.getByText('Lau máy pha').waitFor();
   assert.equal(await detailDialog.locator('img').count(), 0);
   assert.match(await detailDialog.innerText(), /<img src=x onerror=alert\(1\)>/);
+  await manager.keyboard.press('Escape');
+  await detailDialog.waitFor({ state: 'hidden' });
+  await manager.getByRole('tab', { name: 'Cấu hình mẫu Checklist' }).click();
+  await manager.getByRole('button', { name: /Khôi phục mẫu mặc định/ }).waitFor();
 
   const nextId = 'demo-form-replacement';
   const nextUrl = 'https://docs.google.com/forms/d/e/replaced-checklist/viewform';

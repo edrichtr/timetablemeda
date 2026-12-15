@@ -2,13 +2,23 @@
 
 import * as React from 'react';
 import { ColumnDef } from '@tanstack/react-table';
-import { Award, FileDown, RefreshCw, Send } from 'lucide-react';
+import { Award, CheckCircle2, ClockAlert, FileDown, RefreshCw, Send, Sparkles } from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input, Label } from '@/components/ui/input';
 import { DataTable } from '@/components/ui/data-table';
+import { KpiCard } from '@/components/ui/kpi-card';
+import {
+  ChartConfig,
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+} from '@/components/ui/chart';
 import { TIMEZONE } from '@/lib/constants';
 import {
   ChecklistSubmission,
@@ -20,6 +30,30 @@ import {
 import { PERFORMANCE_HEADERS, downloadCsv, performanceToSheetRow } from '@/lib/sheets-export';
 import { ZaloOperationsConfig, ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
 import type { FirebaseApi } from '@/lib/firebase-service';
+
+type GradeFilter = 'all' | 'Xuất sắc' | 'Tốt' | 'Cần cải thiện' | 'Cảnh báo';
+
+const GRADE_FILTERS: ReadonlyArray<{ value: GradeFilter; label: string }> = [
+  { value: 'all', label: 'Tất cả' },
+  { value: 'Xuất sắc', label: 'Xuất sắc' },
+  { value: 'Tốt', label: 'Tốt' },
+  { value: 'Cần cải thiện', label: 'Cần cải thiện' },
+  { value: 'Cảnh báo', label: 'Cảnh báo' },
+];
+
+const STAFF_CHART_CONFIG = {
+  openOnTime: { label: 'Đầu ca <=30p', color: 'var(--chart-1)' },
+  openLate: { label: 'Muộn >30p', color: 'var(--chart-2)' },
+  missing: { label: 'Thiếu phiếu', color: 'var(--chart-3)' },
+} satisfies ChartConfig;
+
+const GRADE_CHART_CONFIG = {
+  count: { label: 'Số nhân viên', color: 'var(--chart-1)' },
+  excellent: { label: 'Xuất sắc', color: 'var(--chart-1)' },
+  good: { label: 'Tốt', color: 'var(--chart-4)' },
+  improve: { label: 'Cần cải thiện', color: 'var(--chart-2)' },
+  warn: { label: 'Cảnh báo', color: 'var(--chart-3)' },
+} satisfies ChartConfig;
 
 interface PerformancePanelProps {
   api: FirebaseApi;
@@ -41,12 +75,24 @@ export function PerformancePanel({
   const [month, setMonth] = React.useState('');
   const [rows, setRows] = React.useState<PerformanceSummaryRow[]>([]);
   const [loading, setLoading] = React.useState(false);
+  const [checklistStart, setChecklistStart] = React.useState<number | null>(null);
+  const [gradeFilter, setGradeFilter] = React.useState<GradeFilter>('all');
 
   React.useEffect(() => {
     if (!month) {
       setMonth(new Intl.DateTimeFormat('sv-SE', { timeZone: TIMEZONE }).format(new Date()).slice(0, 7));
     }
   }, [month]);
+
+  React.useEffect(() => {
+    return api.watchChecklistConnection(conn => {
+      const rawStart = conn?.matchingSince ?? conn?.activatedAt;
+      const start = conn?.matchingEnabled === false
+        ? null
+        : (typeof rawStart === 'number' && Number.isFinite(rawStart) ? Number(rawStart) : null);
+      setChecklistStart(start);
+    });
+  }, [api]);
 
   const loadPerformance = React.useCallback(async (targetMonth = month) => {
     if (!targetMonth) return;
@@ -60,7 +106,7 @@ export function PerformancePanel({
       for (const s of recentSubmissions) {
         if (!s.id || !knownIds.has(s.id)) mergedSubs.push(s);
       }
-      const computed = performanceSummaryRows(staff, { ...data, submissions: mergedSubs }, range, null);
+      const computed = performanceSummaryRows(staff, { ...data, submissions: mergedSubs }, range, checklistStart);
       setRows(computed);
       onRowsUpdated?.(computed);
     } catch (err) {
@@ -68,11 +114,68 @@ export function PerformancePanel({
     } finally {
       setLoading(false);
     }
-  }, [api, month, recentSubmissions, staff, onRowsUpdated]);
+  }, [api, month, recentSubmissions, staff, checklistStart, onRowsUpdated]);
 
   React.useEffect(() => {
     loadPerformance(month);
   }, [loadPerformance, month]);
+
+  const summary = React.useMemo(() => {
+    const scored = rows.filter(r => r.score != null);
+    const avgScore = scored.length
+      ? Math.round(scored.reduce((acc, r) => acc + (r.score || 0), 0) / scored.length)
+      : null;
+    const totalOpenOnTime = rows.reduce((acc, r) => acc + r.openOnTime, 0);
+    const totalOpenLate = rows.reduce((acc, r) => acc + r.openLate, 0);
+    const totalOpenMissing = rows.reduce((acc, r) => acc + r.openMissing, 0);
+    const totalLateMinutes = rows.reduce((acc, r) => acc + r.totalLateMinutes, 0);
+    const totalMissing = rows.reduce((acc, r) => acc + r.missing, 0);
+    const totalSeeding = rows.reduce((acc, r) => acc + r.seedingCount, 0);
+    const seedingStaff = rows.filter(r => r.seedingCount > 0).length;
+    const openTotal = totalOpenOnTime + totalOpenLate + totalOpenMissing;
+    const onTimePct = openTotal > 0 ? Math.round((totalOpenOnTime / openTotal) * 100) : undefined;
+    return {
+      scoredCount: scored.length,
+      avgScore,
+      totalOpenOnTime,
+      totalOpenLate,
+      totalLateMinutes,
+      totalMissing,
+      totalSeeding,
+      seedingStaff,
+      openTotal,
+      onTimePct,
+    };
+  }, [rows]);
+
+  const filteredRows = React.useMemo(() => {
+    if (gradeFilter === 'all') return rows;
+    return rows.filter(r => r.grade === gradeFilter);
+  }, [rows, gradeFilter]);
+
+  const staffChartData = React.useMemo(() => {
+    const top = [...rows]
+      .sort((a, b) => (b.openOnTime + b.openLate + b.missing) - (a.openOnTime + a.openLate + a.missing))
+      .slice(0, 12);
+    const shortNames = top.map(r => r.name.split(' ').slice(-2).join(' ') || r.code);
+    const counts = new Map<string, number>();
+    for (const n of shortNames) counts.set(n, (counts.get(n) || 0) + 1);
+    return top.map((r, i) => ({
+      name: (counts.get(shortNames[i]) || 0) > 1 ? `${shortNames[i]} (${r.code})` : shortNames[i],
+      openOnTime: r.openOnTime,
+      openLate: r.openLate,
+      missing: r.missing,
+    }));
+  }, [rows]);
+
+  const gradeChartData = React.useMemo(() => {
+    return [
+      { grade: 'Xuất sắc', count: rows.filter(r => r.grade === 'Xuất sắc').length, fill: 'var(--color-excellent)' },
+      { grade: 'Tốt', count: rows.filter(r => r.grade === 'Tốt').length, fill: 'var(--color-good)' },
+      { grade: 'Cần cải thiện', count: rows.filter(r => r.grade === 'Cần cải thiện').length, fill: 'var(--color-improve)' },
+      { grade: 'Cảnh báo', count: rows.filter(r => r.grade === 'Cảnh báo').length, fill: 'var(--color-warn)' },
+    ];
+  }, [rows]);
 
   const columns: ColumnDef<PerformanceSummaryRow>[] = React.useMemo(() => [
     {
@@ -144,58 +247,179 @@ export function PerformancePanel({
   };
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <Award className="h-4 w-4 text-primary" />
-              Bảng Đánh Giá Hiệu Suất Nhân Sự
-            </CardTitle>
-            <CardDescription>
-              Tính theo mốc 30 phút đầu ca (50%), chất lượng đầu việc (40%) và đăng ký đúng hạn (10%)
-            </CardDescription>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2">
-              <Label htmlFor="v3-perf-month">Tháng:</Label>
-              <Input
-                id="v3-perf-month"
-                type="month"
-                value={month}
-                onChange={e => setMonth(e.target.value)}
-                className="w-40 h-9"
-              />
-            </div>
-            <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => loadPerformance(month)}>
-              <RefreshCw className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                downloadCsv(
-                  `MeDa_HieuSuat_${month}.csv`,
-                  PERFORMANCE_HEADERS,
-                  rows.map(r => performanceToSheetRow(month, r)),
-                );
-                toast.success('Đã xuất CSV hiệu suất ✓');
-              }}
-            >
-              <FileDown className="h-3.5 w-3.5" />
-              CSV
-            </Button>
-            <Button type="button" size="sm" variant="accent" onClick={handleSendZaloReport}>
-              <Send className="h-3.5 w-3.5" />
-              Gửi Zalo
-            </Button>
-          </div>
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard
+          title="Điểm TB nhóm"
+          value={summary.avgScore != null ? `${summary.avgScore}/100` : '—'}
+          badge={rows.length > 0 ? `${summary.scoredCount}/${rows.length} NV` : undefined}
+          progress={summary.avgScore ?? undefined}
+          tone={
+            summary.avgScore == null
+              ? 'default'
+              : summary.avgScore >= 75
+                ? 'success'
+                : summary.avgScore >= 60
+                  ? 'warning'
+                  : 'danger'
+          }
+          subtitle="Điểm hiệu suất trung bình tháng"
+          icon={<Award />}
+        />
+        <KpiCard
+          title="Đúng hạn <=30p"
+          value={summary.totalOpenOnTime}
+          progress={summary.onTimePct}
+          tone="success"
+          subtitle={summary.openTotal > 0 ? `${summary.onTimePct}% ca đầu ca đúng mốc 30p` : 'Chưa có ca đầu ca'}
+          icon={<CheckCircle2 />}
+        />
+        <KpiCard
+          title="Số ca muộn >30p"
+          value={summary.totalOpenLate}
+          badge={summary.totalMissing > 0 ? `Thiếu ${summary.totalMissing}` : undefined}
+          tone={summary.totalOpenLate > 0 ? 'danger' : 'default'}
+          subtitle={summary.totalOpenLate > 0 ? `Tổng trễ +${summary.totalLateMinutes} phút` : 'Không có ca muộn >30p'}
+          icon={<ClockAlert />}
+        />
+        <KpiCard
+          title="Tổng lượt Seeding"
+          value={summary.totalSeeding}
+          tone="primary"
+          subtitle={summary.seedingStaff > 0 ? `${summary.seedingStaff} nhân viên có bài đăng` : 'Chưa có lượt seeding'}
+          icon={<Sparkles />}
+        />
+      </div>
+
+      {rows.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <Card className="min-w-0">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Tuân thủ đầu ca theo nhân sự (Top 12)</CardTitle>
+              <CardDescription>So sánh số ca đầu ca đúng hạn ≤30p, muộn &gt;30p và thiếu phiếu</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ChartContainer config={STAFF_CHART_CONFIG} className="h-64 w-full">
+                <BarChart data={staffChartData} margin={{ top: 8, right: 8, left: -16, bottom: 4 }}>
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                  <XAxis
+                    dataKey="name"
+                    tickLine={false}
+                    axisLine={false}
+                    fontSize={11}
+                    interval={0}
+                    angle={-15}
+                    textAnchor="end"
+                    height={44}
+                  />
+                  <YAxis allowDecimals={false} tickLine={false} axisLine={false} fontSize={11} />
+                  <ChartTooltip content={<ChartTooltipContent />} />
+                  <ChartLegend content={<ChartLegendContent />} />
+                  <Bar dataKey="openOnTime" stackId="shifts" fill="var(--color-openOnTime)" />
+                  <Bar dataKey="openLate" stackId="shifts" fill="var(--color-openLate)" />
+                  <Bar dataKey="missing" stackId="shifts" fill="var(--color-missing)" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ChartContainer>
+            </CardContent>
+          </Card>
+
+          <Card className="min-w-0">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Phân bổ xếp loại nhân sự</CardTitle>
+              <CardDescription>Số lượng nhân viên theo từng ngưỡng điểm hiệu suất</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ChartContainer config={GRADE_CHART_CONFIG} className="h-64 w-full">
+                <BarChart data={gradeChartData} margin={{ top: 8, right: 8, left: -16, bottom: 4 }}>
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                  <XAxis dataKey="grade" tickLine={false} axisLine={false} fontSize={11} />
+                  <YAxis allowDecimals={false} tickLine={false} axisLine={false} fontSize={11} />
+                  <ChartTooltip content={<ChartTooltipContent />} />
+                  <ChartLegend content={<ChartLegendContent />} />
+                  <Bar dataKey="count" name="Số nhân viên" radius={[6, 6, 0, 0]}>
+                    {gradeChartData.map(entry => (
+                      <Cell key={entry.grade} fill={entry.fill} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ChartContainer>
+            </CardContent>
+          </Card>
         </div>
-      </CardHeader>
-      <CardContent>
-        <DataTable columns={columns} data={rows} searchPlaceholder="Tìm theo mã NV hoặc tên…" />
-      </CardContent>
-    </Card>
+      )}
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Award className="h-4 w-4 text-primary" />
+                Bảng Đánh Giá Hiệu Suất Nhân Sự
+              </CardTitle>
+              <CardDescription>
+                Tính theo mốc 30 phút đầu ca (50%), chất lượng đầu việc (40%) và đăng ký đúng hạn (10%)
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-2">
+                <Label htmlFor="v3-perf-month">Tháng:</Label>
+                <Input
+                  id="v3-perf-month"
+                  type="month"
+                  value={month}
+                  onChange={e => setMonth(e.target.value)}
+                  className="w-40 h-9"
+                />
+              </div>
+              <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => loadPerformance(month)}>
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  downloadCsv(
+                    `MeDa_HieuSuat_${month}.csv`,
+                    PERFORMANCE_HEADERS,
+                    rows.map(r => performanceToSheetRow(month, r)),
+                  );
+                  toast.success('Đã xuất CSV hiệu suất ✓');
+                }}
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                CSV
+              </Button>
+              <Button type="button" size="sm" variant="accent" onClick={handleSendZaloReport}>
+                <Send className="h-3.5 w-3.5" />
+                Gửi Zalo
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <DataTable
+            columns={columns}
+            data={filteredRows}
+            searchPlaceholder="Tìm theo mã NV hoặc tên…"
+            toolbar={
+              <div className="flex flex-wrap gap-1.5">
+                {GRADE_FILTERS.map(({ value, label }) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    size="sm"
+                    variant={gradeFilter === value ? 'default' : 'outline'}
+                    onClick={() => setGradeFilter(value)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            }
+          />
+        </CardContent>
+      </Card>
+    </div>
   );
 }

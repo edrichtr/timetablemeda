@@ -1,8 +1,11 @@
 'use client';
 
 import * as React from 'react';
-import { Archive, FileDown, UserPlus, Users } from 'lucide-react';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { Archive, FileDown, KeyRound, UserPlus, Users } from 'lucide-react';
+import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
+import { z } from 'zod';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -14,6 +17,27 @@ import { fmtDateTime, formatWeekRange } from '@/lib/utils';
 import type { FirebaseApi } from '@/lib/firebase-service';
 import type { StaffMember } from '@/lib/workforce-report';
 
+const accountSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Vui lòng nhập mật khẩu hiện tại.'),
+    newPassword: z
+      .string()
+      .refine(val => val === '' || val.length >= 6, 'Mật khẩu mới phải có ít nhất 6 ký tự.'),
+    newEmail: z
+      .string()
+      .trim()
+      .refine(
+        val => val === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val),
+        'Email quản trị mới không hợp lệ.',
+      ),
+  })
+  .refine(data => Boolean(data.newPassword) || Boolean(data.newEmail), {
+    message: 'Vui lòng nhập mật khẩu mới hoặc email mới để cập nhật.',
+    path: ['newPassword'],
+  });
+
+type AccountFormValues = z.infer<typeof accountSchema>;
+
 interface StaffPanelProps {
   api: FirebaseApi;
   staff: StaffMember[];
@@ -24,6 +48,18 @@ export function StaffPanel({ api, staff, archives }: StaffPanelProps) {
   const [code, setCode] = React.useState('');
   const [name, setName] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+
+  const currentEmail = api.getCurrentEmail();
+  const {
+    register,
+    handleSubmit,
+    reset,
+    setError,
+    formState: { errors, isSubmitting },
+  } = useForm<AccountFormValues>({
+    resolver: zodResolver(accountSchema),
+    defaultValues: { currentPassword: '', newPassword: '', newEmail: '' },
+  });
 
   const sortedStaff = React.useMemo(
     () => [...staff].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'vi')),
@@ -66,6 +102,27 @@ export function StaffPanel({ api, staff, archives }: StaffPanelProps) {
       toast.error((err as Error)?.message || 'Lỗi cập nhật nhân sự.');
     }
   };
+
+  const handleAccountSubmit = handleSubmit(async data => {
+    if (!data.newPassword && data.newEmail === currentEmail) {
+      setError('newEmail', { message: 'Email mới trùng với email quản trị hiện tại.' });
+      return;
+    }
+    try {
+      await api.changeAccount(data.currentPassword, data.newPassword || undefined, data.newEmail || undefined);
+      const emailChanged = Boolean(data.newEmail && data.newEmail !== currentEmail);
+      reset({ currentPassword: '', newPassword: '', newEmail: '' });
+      if (data.newPassword && emailChanged) {
+        toast.success('Đã đổi mật khẩu & gửi email xác minh địa chỉ mới ✓');
+      } else if (emailChanged) {
+        toast.success('Đã gửi liên kết xác minh tới email quản trị mới ✓');
+      } else {
+        toast.success('Đã cập nhật mật khẩu quản trị ✓');
+      }
+    } catch (err) {
+      toast.error('Không cập nhật được tài khoản: ' + ((err as Error)?.message || 'kiểm tra mật khẩu hiện tại'));
+    }
+  });
 
   return (
     <div className="space-y-4">
@@ -174,6 +231,81 @@ export function StaffPanel({ api, staff, archives }: StaffPanelProps) {
               <p className="p-4 text-sm text-muted-foreground text-center">Chưa có lịch tuần lưu trữ.</p>
             )}
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <KeyRound className="h-4 w-4 text-primary" />
+            Đổi mật khẩu / Email quản trị
+          </CardTitle>
+          <CardDescription>
+            Xác thực bằng mật khẩu hiện tại trước khi đổi mật khẩu hoặc gửi email xác minh địa chỉ quản trị mới
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleAccountSubmit} className="space-y-4 max-w-lg">
+            <div className="space-y-1.5">
+              <Label htmlFor="v3-admin-current-email">Email quản trị hiện tại</Label>
+              <Input
+                id="v3-admin-current-email"
+                type="email"
+                value={currentEmail}
+                readOnly
+                disabled
+                className="bg-secondary/40"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="v3-admin-current-pass">Mật khẩu hiện tại *</Label>
+              <Input
+                id="v3-admin-current-pass"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Nhập mật khẩu hiện tại"
+                {...register('currentPassword')}
+              />
+              {errors.currentPassword && (
+                <p className="text-xs text-destructive font-medium">{errors.currentPassword.message}</p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="v3-admin-new-pass">Mật khẩu mới</Label>
+                <Input
+                  id="v3-admin-new-pass"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Tối thiểu 6 ký tự"
+                  {...register('newPassword')}
+                />
+                {errors.newPassword && (
+                  <p className="text-xs text-destructive font-medium">{errors.newPassword.message}</p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="v3-admin-new-email">Email mới (tuỳ chọn)</Label>
+                <Input
+                  id="v3-admin-new-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="admin-moi@meda.vn"
+                  {...register('newEmail')}
+                />
+                {errors.newEmail && (
+                  <p className="text-xs text-destructive font-medium">{errors.newEmail.message}</p>
+                )}
+              </div>
+            </div>
+
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting ? 'Đang cập nhật…' : 'Cập nhật tài khoản'}
+            </Button>
+          </form>
         </CardContent>
       </Card>
     </div>

@@ -1,12 +1,13 @@
 'use client';
 
 import * as React from 'react';
-import { Camera, CheckCheck, Clock, Send, Sparkles, TriangleAlert, Upload } from 'lucide-react';
+import { CheckCheck, Clock, Send, Sparkles, TriangleAlert, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { PhotoDropzone } from '@/components/ui/dropzone';
 import { EMPLOYEE_CODE, SHIFTS, ShiftCode } from '@/lib/constants';
 import {
   ChecklistAnswerValue,
@@ -19,7 +20,8 @@ import {
   isLowStockWarning,
   todayVietnam,
 } from '@/lib/checklist-templates';
-import { compressPhotoToDataUrl, cn } from '@/lib/utils';
+import { enqueueOfflineChecklist, getProfileKey, saveLocalHistory } from '@/lib/employee-db';
+import { compressPhotoToBlob, compressPhotoToDataUrl, cn } from '@/lib/utils';
 import { ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
 import type { FirebaseApi } from '@/lib/firebase-service';
 
@@ -38,6 +40,32 @@ export interface LocalSubmittedItem {
   completed: number;
   incomplete: number;
   zaloDelivered?: boolean;
+  syncStatus?: 'synced' | 'pending';
+}
+
+function isNetworkOrOfflineError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const msg = String((err as Error)?.message || err || '').toLowerCase();
+  if (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    code === 'invalid-argument' ||
+    code === 'failed-precondition' ||
+    msg.includes('permission-denied') ||
+    msg.includes('insufficient permissions')
+  ) {
+    return false;
+  }
+  if (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'aborted' ||
+    code === 'network-request-failed'
+  ) {
+    return true;
+  }
+  return /offline|network|unavailable|failed to fetch|timeout|internet|connection/.test(msg);
 }
 
 interface ChecklistDrawerProps {
@@ -75,6 +103,7 @@ export function ChecklistDrawer({
   const [values, setValues] = React.useState<Record<string, ChecklistAnswerValue>>({});
   const [generalNote, setGeneralNote] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
+  const [uploadingPhotoId, setUploadingPhotoId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -124,19 +153,45 @@ export function ChecklistDrawer({
 
   const handlePhotoUpload = async (itemId: string, file: File | undefined) => {
     if (!file) return;
+    setUploadingPhotoId(itemId);
     const loadingId = toast.loading('Đang nén ảnh chụp thực tế…');
     try {
-      const dataUrl = await compressPhotoToDataUrl(file);
+      let dataUrl = '';
+      const online = typeof navigator === 'undefined' || navigator.onLine;
+      try {
+        const { blob, ext } = await compressPhotoToBlob(file);
+        if (online && api && uid) {
+          const uploadedUrl = await api.uploadChecklistPhoto(uid, blob, ext);
+          if (uploadedUrl && uploadedUrl.startsWith('https://')) {
+            dataUrl = uploadedUrl;
+          }
+        }
+      } catch {
+        // Fallback to DataURL below
+      }
+      if (!dataUrl) {
+        dataUrl = await compressPhotoToDataUrl(file);
+      }
       setItemValue(itemId, { dataUrl });
-      toast.success('Đã đính kèm ảnh chụp ✓', { id: loadingId });
+      toast.success(
+        dataUrl.startsWith('https://') ? 'Đã tải ảnh lên đám mây ✓' : 'Đã đính kèm ảnh chụp ✓',
+        { id: loadingId },
+      );
     } catch (err) {
       toast.error((err as Error)?.message || 'Không đọc được ảnh.', { id: loadingId });
+    } finally {
+      setUploadingPhotoId(prev => (prev === itemId ? null : prev));
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTemplate || !api || !uid) {
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+    if (!activeTemplate) {
+      toast.error('Chưa tải được mẫu checklist.');
+      return;
+    }
+    if (isOnline && (!api || !uid)) {
       toast.error('Hệ thống chưa kết nối xong, vui lòng đợi 1 giây.');
       return;
     }
@@ -179,39 +234,103 @@ export function ChecklistDrawer({
 
     setSubmitting(true);
     const submittedAt = Date.now();
-    try {
-      const timeliness = evaluateSubmissionTimeliness({
-        reportType: activeTemplate.reportType,
-        date: workDate,
-        shift,
-        submittedAt,
-      });
-      const assessment = assessWebAnswers(activeTemplate.items, values);
-      const { structured, photos, seedingCount, lowStockAlert } = extractStructuredFields(activeTemplate, values);
-      const answers = buildAnswersList(activeTemplate, values, generalNote);
+    const profileKey = getProfileKey(name, code);
+    const timeliness = evaluateSubmissionTimeliness({
+      reportType: activeTemplate.reportType,
+      date: workDate,
+      shift,
+      submittedAt,
+    });
+    const assessment = assessWebAnswers(activeTemplate.items, values);
+    const { structured, photos, seedingCount, lowStockAlert } = extractStructuredFields(activeTemplate, values);
+    const answers = buildAnswersList(activeTemplate, values, generalNote);
 
-      const payload = {
-        source: 'web',
-        owner: uid,
+    const payload = {
+      source: 'web',
+      owner: uid || '',
+      templateId: activeTemplate.id,
+      templateTitle: activeTemplate.title.slice(0, 140),
+      reportType: activeTemplate.reportType,
+      employee: name.slice(0, 60),
+      matchedCode: code || null,
+      date: workDate,
+      shift,
+      submittedAt,
+      receivedAt: submittedAt,
+      dueAtMs: timeliness.dueAtMs,
+      lateMinutes: timeliness.lateMinutes,
+      status: timeliness.status,
+      assessment,
+      seedingCount,
+      lowStockAlert,
+      photos,
+      structured,
+      answers,
+    };
+
+    const saveOfflineSubmission = async () => {
+      const offlineId = `offline_${submittedAt}`;
+      await enqueueOfflineChecklist({
+        uid: uid || '',
+        profileKey,
+        payload,
+        templateTitle: activeTemplate.title,
+        notifyZalo: activeTemplate.notifyZalo !== false,
+        createdAt: submittedAt,
+      });
+      await saveLocalHistory({
+        id: offlineId,
+        uid: uid || undefined,
+        profileKey,
         templateId: activeTemplate.id,
-        templateTitle: activeTemplate.title.slice(0, 140),
+        templateTitle: activeTemplate.title,
         reportType: activeTemplate.reportType,
-        employee: name.slice(0, 60),
+        employee: name,
         matchedCode: code || null,
         date: workDate,
         shift,
         submittedAt,
-        receivedAt: submittedAt,
-        dueAtMs: timeliness.dueAtMs,
-        lateMinutes: timeliness.lateMinutes,
         status: timeliness.status,
+        lateMinutes: timeliness.lateMinutes,
         assessment,
         seedingCount,
         lowStockAlert,
-        photos,
-        structured,
-        answers,
-      };
+        syncStatus: 'pending',
+      });
+
+      onSubmitted(
+        {
+          id: offlineId,
+          templateId: activeTemplate.id,
+          templateTitle: activeTemplate.title,
+          reportType: activeTemplate.reportType,
+          employee: name,
+          matchedCode: code || null,
+          date: workDate,
+          shift,
+          submittedAt,
+          status: timeliness.status,
+          lateMinutes: timeliness.lateMinutes,
+          completed: assessment.completed,
+          incomplete: assessment.incomplete,
+          zaloDelivered: false,
+          syncStatus: 'pending',
+        },
+        name,
+        code,
+      );
+
+      setValues({});
+      setGeneralNote('');
+      onOpenChange(false);
+      toast.warning('Đang ngoại tuyến — đã lưu phiếu vào thiết bị, sẽ tự đồng bộ khi có mạng ✓');
+    };
+
+    try {
+      if (!isOnline || !api || !uid) {
+        await saveOfflineSubmission();
+        return;
+      }
 
       const docId = await api.submitWebChecklist(payload);
 
@@ -230,6 +349,26 @@ export function ChecklistDrawer({
         zaloDelivered = Boolean(dispatchRes?.delivered);
       }
 
+      await saveLocalHistory({
+        id: docId,
+        uid,
+        profileKey,
+        templateId: activeTemplate.id,
+        templateTitle: activeTemplate.title,
+        reportType: activeTemplate.reportType,
+        employee: name,
+        matchedCode: code || null,
+        date: workDate,
+        shift,
+        submittedAt,
+        status: timeliness.status,
+        lateMinutes: timeliness.lateMinutes,
+        assessment,
+        seedingCount,
+        lowStockAlert,
+        syncStatus: 'synced',
+      });
+
       onSubmitted(
         {
           id: docId,
@@ -246,6 +385,7 @@ export function ChecklistDrawer({
           completed: assessment.completed,
           incomplete: assessment.incomplete,
           zaloDelivered,
+          syncStatus: 'synced',
         },
         name,
         code,
@@ -261,6 +401,10 @@ export function ChecklistDrawer({
         toast.success(zaloDelivered ? 'Đã nộp Checklist & báo ngay lên Zalo ✓' : 'Đã nộp Checklist thành công ✓');
       }
     } catch (error) {
+      if (isNetworkOrOfflineError(error)) {
+        await saveOfflineSubmission();
+        return;
+      }
       toast.error('Không gửi được checklist: ' + ((error as Error)?.message || 'lỗi quyền Firestore'));
     } finally {
       setSubmitting(false);
@@ -427,34 +571,15 @@ export function ChecklistDrawer({
                     )}
 
                     {item.type === 'photo' && (
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-3 text-xs font-semibold text-primary hover:bg-primary/15">
-                            <Camera className="h-4 w-4" />
-                            Chụp / Chọn ảnh
-                            <input
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              className="hidden"
-                              onChange={e => handlePhotoUpload(item.id, e.target.files?.[0])}
-                            />
-                          </label>
-                          {entry.dataUrl && <Badge variant="success">Đã đính kèm ảnh ✓</Badge>}
-                        </div>
-                        {entry.dataUrl && (
-                          <img
-                            src={entry.dataUrl}
-                            alt={item.label}
-                            className="max-h-40 rounded-lg border object-cover"
-                          />
-                        )}
-                        <Input
-                          placeholder="Ghi chú ảnh (tuỳ chọn hoặc thay thế khi camera lỗi)…"
-                          value={entry.note || ''}
-                          onChange={e => setItemValue(item.id, { note: e.target.value })}
-                        />
-                      </div>
+                      <PhotoDropzone
+                        previewUrl={entry.dataUrl || null}
+                        noteValue={entry.note || ''}
+                        onNoteChange={val => setItemValue(item.id, { note: val })}
+                        onFileSelect={file => handlePhotoUpload(item.id, file)}
+                        onClear={() => setItemValue(item.id, { dataUrl: undefined })}
+                        loading={uploadingPhotoId === item.id}
+                        disabled={submitting}
+                      />
                     )}
 
                     {item.type === 'text' && (
@@ -532,7 +657,7 @@ export function ChecklistDrawer({
           </div>
 
           <div className="sticky bottom-0 -mx-4 border-t bg-card px-4 py-3 pb-safe sm:-mx-6 sm:px-6">
-            <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+            <Button type="submit" size="lg" className="w-full" disabled={submitting || uploadingPhotoId !== null}>
               {submitting ? (
                 <>
                   <Upload className="h-4 w-4 animate-pulse" />
