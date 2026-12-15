@@ -49,6 +49,14 @@ export function fmtCountdown(msRemaining: number): string {
   return `${pad(mins)}:${pad(secs)}`;
 }
 
+export function shortSubmissionCode(id: string | undefined | null): string {
+  const raw = String(id || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('offline_')) return '#OFFLINE';
+  const alnum = raw.replace(/[^a-zA-Z0-9]/g, '');
+  return alnum ? '#' + alnum.slice(-6).toUpperCase() : '';
+}
+
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -111,6 +119,38 @@ async function renderToCanvas(file: File | Blob, maxDim: number): Promise<HTMLCa
   }
 }
 
+function drawWatermark(canvas: HTMLCanvasElement, text: string): void {
+  const clean = text.trim();
+  if (!clean) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const fontSize = Math.max(11, Math.min(18, Math.round(canvas.width * 0.028)));
+  const barHeight = Math.round(fontSize * 1.9);
+  const padX = Math.max(8, Math.round(fontSize * 0.65));
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+  ctx.fillRect(0, Math.max(0, canvas.height - barHeight), canvas.width, barHeight);
+  ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = '#ffffff';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(clean, padX, canvas.height - barHeight / 2, Math.max(40, canvas.width - padX * 2));
+  ctx.restore();
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, mime: 'image/webp' | 'image/jpeg', quality: number): Promise<Blob | null> {
+  return new Promise(resolve => {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(blob => resolve(blob), mime, quality);
+      return;
+    }
+    if (mime === 'image/jpeg') {
+      resolve(dataUrlToBlob(canvas.toDataURL(mime, quality)));
+      return;
+    }
+    resolve(null);
+  });
+}
+
 function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
   return new Promise(resolve => {
     if (typeof canvas.toBlob === 'function') {
@@ -125,8 +165,14 @@ function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<B
   });
 }
 
-async function compressCanvasJpegDataUrl(file: File | Blob, maxDim: number, maxBytes: number): Promise<string> {
+async function compressCanvasJpegDataUrl(
+  file: File | Blob,
+  maxDim: number,
+  maxBytes: number,
+  watermark?: string,
+): Promise<string> {
   const canvas = await renderToCanvas(file, maxDim);
+  if (watermark) drawWatermark(canvas, watermark);
   for (const quality of [0.76, 0.62, 0.48, 0.35]) {
     const dataUrl = canvas.toDataURL('image/jpeg', quality);
     if (dataUrl.length <= maxBytes || quality === 0.35) return dataUrl;
@@ -134,41 +180,66 @@ async function compressCanvasJpegDataUrl(file: File | Blob, maxDim: number, maxB
   return canvas.toDataURL('image/jpeg', 0.35);
 }
 
-export async function compressPhotoToBlob(
-  file: File | Blob,
-  maxDim = 900,
-  maxBytes = 140000,
+async function canvasToCompressedBlob(
+  canvas: HTMLCanvasElement,
+  maxBytes: number,
+  tryWebP: boolean,
 ): Promise<{ blob: Blob; ext: string }> {
-  if (typeof window === 'undefined') throw new Error('Chỉ hỗ trợ trên trình duyệt.');
-  for (const quality of [0.8, 0.65, 0.5]) {
-    try {
-      const blob = await compressWithCompressorWebP(file, maxDim, quality);
-      if (blob.type === 'image/webp' && blob.size > 0 && blob.size <= maxBytes) {
-        return { blob, ext: 'webp' };
+  if (tryWebP) {
+    for (const quality of [0.8, 0.65, 0.5]) {
+      const webpBlob = await canvasToBlob(canvas, 'image/webp', quality);
+      if (webpBlob && webpBlob.type === 'image/webp' && webpBlob.size > 0 && webpBlob.size <= maxBytes) {
+        return { blob: webpBlob, ext: 'webp' };
       }
-    } catch {
-      break;
     }
   }
-  const canvas = await renderToCanvas(file, maxDim);
   for (const quality of [0.76, 0.62, 0.48, 0.35]) {
-    const blob = await canvasToJpegBlob(canvas, quality);
-    if (blob.size <= maxBytes || quality === 0.35) {
-      return { blob, ext: 'jpg' };
+    const jpegBlob = await canvasToJpegBlob(canvas, quality);
+    if (jpegBlob.size <= maxBytes || quality === 0.35) {
+      return { blob: jpegBlob, ext: 'jpg' };
     }
   }
   return { blob: await canvasToJpegBlob(canvas, 0.35), ext: 'jpg' };
 }
 
-export async function compressPhotoToDataUrl(file: File, maxDim = 900, maxBytes = 140000): Promise<string> {
+export async function compressPhotoToBlob(
+  file: File | Blob,
+  maxDim = 900,
+  maxBytes = 140000,
+  watermark?: string,
+): Promise<{ blob: Blob; ext: string }> {
+  if (typeof window === 'undefined') throw new Error('Chỉ hỗ trợ trên trình duyệt.');
+  if (!watermark) {
+    for (const quality of [0.8, 0.65, 0.5]) {
+      try {
+        const blob = await compressWithCompressorWebP(file, maxDim, quality);
+        if (blob.type === 'image/webp' && blob.size > 0 && blob.size <= maxBytes) {
+          return { blob, ext: 'webp' };
+        }
+      } catch {
+        break;
+      }
+    }
+  }
+  const canvas = await renderToCanvas(file, maxDim);
+  if (watermark) drawWatermark(canvas, watermark);
+  return canvasToCompressedBlob(canvas, maxBytes, Boolean(watermark));
+}
+
+export async function compressPhotoToDataUrl(
+  file: File,
+  maxDim = 900,
+  maxBytes = 140000,
+  watermark?: string,
+): Promise<string> {
   if (typeof window === 'undefined') throw new Error('Chỉ hỗ trợ trên trình duyệt.');
   try {
     // Base64 expands binary size by ~33%, so target ~72% of maxBytes for the binary blob
-    const { blob } = await compressPhotoToBlob(file, maxDim, Math.max(16000, Math.floor(maxBytes * 0.72)));
+    const { blob } = await compressPhotoToBlob(file, maxDim, Math.max(16000, Math.floor(maxBytes * 0.72)), watermark);
     const dataUrl = await blobToDataUrl(blob);
     if (dataUrl.length <= maxBytes) return dataUrl;
   } catch {
     // Fall back to direct Canvas JPEG encoding below
   }
-  return compressCanvasJpegDataUrl(file, maxDim, maxBytes);
+  return compressCanvasJpegDataUrl(file, maxDim, maxBytes, watermark);
 }

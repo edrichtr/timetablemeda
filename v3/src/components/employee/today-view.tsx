@@ -33,12 +33,15 @@ import {
 } from '@/lib/checklist-templates';
 import { WeekConfig, formatDeadlineVietnam, formatIsoDate, getNextResetTime, isRegistrationOpen } from '@/lib/cycle';
 import { cn, dayDate, fmtCountdown, formatWeekRange } from '@/lib/utils';
+import type { PublicStaffMember } from '@/lib/firebase-service';
 import type { LocalSubmittedItem } from './checklist-drawer';
+import { StaffPicker } from './staff-picker';
 
 interface TodayViewProps {
   config: WeekConfig | null;
   schedule: { week?: string; cells?: Record<string, Array<string | { name: string; employeeCode?: string }>> } | null;
   templates: ChecklistTemplate[];
+  staffPublic?: PublicStaffMember[];
   employeeName: string;
   employeeCode: string;
   onProfileChange: (name: string, code: string) => void;
@@ -56,6 +59,7 @@ export function TodayView({
   config,
   schedule,
   templates,
+  staffPublic = [],
   employeeName,
   employeeCode,
   onProfileChange,
@@ -162,26 +166,34 @@ export function TodayView({
 
         <CardContent className="space-y-4">
           {editingProfile && (
-            <div className="grid grid-cols-1 gap-2.5 rounded-xl border bg-background/70 p-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="today-emp-name">Tên của bạn</Label>
-                <Input
-                  id="today-emp-name"
-                  value={employeeName}
-                  onChange={e => onProfileChange(e.target.value, employeeCode)}
-                  placeholder="VD: Nguyễn Thảo Vy"
-                  maxLength={30}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="today-emp-code">Mã NV (nếu có)</Label>
-                <Input
-                  id="today-emp-code"
-                  value={employeeCode}
-                  onChange={e => onProfileChange(employeeName, e.target.value.toUpperCase())}
-                  placeholder="VD: NV01"
-                  maxLength={24}
-                />
+            <div className="space-y-2.5 rounded-xl border bg-background/70 p-3">
+              <StaffPicker
+                staff={staffPublic}
+                selectedName={employeeName}
+                selectedCode={employeeCode}
+                onSelect={(name, code) => onProfileChange(name, code)}
+              />
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="today-emp-name">Tên của bạn</Label>
+                  <Input
+                    id="today-emp-name"
+                    value={employeeName}
+                    onChange={e => onProfileChange(e.target.value, employeeCode)}
+                    placeholder="VD: Nguyễn Thảo Vy"
+                    maxLength={30}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="today-emp-code">Mã NV (nếu có)</Label>
+                  <Input
+                    id="today-emp-code"
+                    value={employeeCode}
+                    onChange={e => onProfileChange(employeeName, e.target.value.toUpperCase())}
+                    placeholder="VD: NV01"
+                    maxLength={24}
+                  />
+                </div>
               </div>
             </div>
           )}

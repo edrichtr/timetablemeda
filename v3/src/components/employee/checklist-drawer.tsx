@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { CheckCheck, Clock, Send, Sparkles, TriangleAlert, Upload } from 'lucide-react';
+import { CheckCheck, Clock, RotateCcw, Send, Sparkles, TriangleAlert, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
@@ -20,10 +20,19 @@ import {
   isLowStockWarning,
   todayVietnam,
 } from '@/lib/checklist-templates';
-import { enqueueOfflineChecklist, getProfileKey, saveLocalHistory } from '@/lib/employee-db';
-import { compressPhotoToBlob, compressPhotoToDataUrl, cn } from '@/lib/utils';
+import {
+  deleteChecklistDraft,
+  enqueueOfflineChecklist,
+  getProfileKey,
+  loadChecklistDraft,
+  makeDraftKey,
+  saveChecklistDraft,
+  saveLocalHistory,
+} from '@/lib/employee-db';
+import { compressPhotoToBlob, compressPhotoToDataUrl, cn, fmtDateTime, shortSubmissionCode } from '@/lib/utils';
 import { ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
-import type { FirebaseApi } from '@/lib/firebase-service';
+import type { FirebaseApi, PublicStaffMember } from '@/lib/firebase-service';
+import { StaffPicker } from './staff-picker';
 
 export interface LocalSubmittedItem {
   id: string;
@@ -72,6 +81,7 @@ interface ChecklistDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   templates: ChecklistTemplate[];
+  staffPublic?: PublicStaffMember[];
   initialTemplateId: string;
   initialShift: ShiftCode;
   initialName: string;
@@ -86,6 +96,7 @@ export function ChecklistDrawer({
   open,
   onOpenChange,
   templates,
+  staffPublic = [],
   initialTemplateId,
   initialShift,
   initialName,
@@ -104,14 +115,20 @@ export function ChecklistDrawer({
   const [generalNote, setGeneralNote] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [uploadingPhotoId, setUploadingPhotoId] = React.useState<string | null>(null);
+  const [stalePhotos, setStalePhotos] = React.useState<Record<string, number>>({});
+  const [draftRestored, setDraftRestored] = React.useState(false);
+  const draftLoadedKeyRef = React.useRef('');
 
   React.useEffect(() => {
     if (open) {
       setTemplateId(initialTemplateId || templates[0]?.id || 'dau_ca');
       setShift(initialShift);
       setWorkDate(todayVietnam());
-      if (initialName) setEmployeeName(initialName);
-      if (initialCode) setEmployeeCode(initialCode);
+      setEmployeeName(initialName);
+      setEmployeeCode(initialCode);
+      setStalePhotos({});
+    } else {
+      draftLoadedKeyRef.current = '';
     }
   }, [open, initialTemplateId, initialShift, initialName, initialCode, templates]);
 
@@ -119,6 +136,69 @@ export function ChecklistDrawer({
     () => templates.find(t => t.id === templateId && t.enabled !== false) || templates[0] || null,
     [templates, templateId],
   );
+
+  const draftKey = React.useMemo(
+    () => (open && activeTemplate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? makeDraftKey(activeTemplate.id, workDate, shift) : ''),
+    [open, activeTemplate, workDate, shift],
+  );
+
+  React.useEffect(() => {
+    if (!open || !draftKey) {
+      setDraftRestored(false);
+      return;
+    }
+    let cancelled = false;
+    draftLoadedKeyRef.current = '';
+    setDraftRestored(false);
+
+    void loadChecklistDraft(draftKey).then(draft => {
+      if (cancelled) return;
+      const hasDraftContent =
+        Boolean(draft) &&
+        ((draft?.values && Object.keys(draft.values).length > 0) || Boolean(draft?.generalNote?.trim()));
+      if (draft && hasDraftContent) {
+        setValues((draft.values || {}) as Record<string, ChecklistAnswerValue>);
+        setGeneralNote(draft.generalNote || '');
+        if (!initialName && draft.employeeName) {
+          setEmployeeName(draft.employeeName);
+          if (draft.employeeCode) setEmployeeCode(draft.employeeCode);
+        }
+        setDraftRestored(true);
+      } else {
+        setValues({});
+        setGeneralNote('');
+        setDraftRestored(false);
+      }
+      draftLoadedKeyRef.current = draftKey;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, draftKey, initialName]);
+
+  React.useEffect(() => {
+    if (!open || !draftKey || !activeTemplate || draftLoadedKeyRef.current !== draftKey) return;
+    const hasContent = Object.keys(values).length > 0 || generalNote.trim().length > 0;
+    const timer = setTimeout(() => {
+      if (hasContent) {
+        void saveChecklistDraft({
+          draftKey,
+          templateId: activeTemplate.id,
+          date: workDate,
+          shift,
+          employeeName,
+          employeeCode,
+          values,
+          generalNote,
+          updatedAt: Date.now(),
+        });
+      } else {
+        void deleteChecklistDraft(draftKey);
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [open, draftKey, activeTemplate, workDate, shift, employeeName, employeeCode, values, generalNote]);
 
   const liveTimeliness = React.useMemo(() => {
     if (!open || !activeTemplate || !workDate) return null;
@@ -154,12 +234,18 @@ export function ChecklistDrawer({
   const handlePhotoUpload = async (itemId: string, file: File | undefined) => {
     if (!file) return;
     setUploadingPhotoId(itemId);
-    const loadingId = toast.loading('Đang nén ảnh chụp thực tế…');
+    const loadingId = toast.loading('Đang nén & đóng dấu ca lên ảnh…');
     try {
+      const now = Date.now();
+      const watermark = `${(employeeName.trim() || 'Mê Đá').slice(0, 24)} · Ca ${shift} · ${fmtDateTime(now)}`;
+      const isStaleFile =
+        Number.isFinite(file.lastModified) && file.lastModified > 0 && Math.abs(now - file.lastModified) > 15 * 60000;
+      const staleMinutes = isStaleFile ? Math.max(16, Math.round(Math.abs(now - file.lastModified) / 60000)) : 0;
+
       let dataUrl = '';
       const online = typeof navigator === 'undefined' || navigator.onLine;
       try {
-        const { blob, ext } = await compressPhotoToBlob(file);
+        const { blob, ext } = await compressPhotoToBlob(file, 900, 140000, watermark);
         if (online && api && uid) {
           const uploadedUrl = await api.uploadChecklistPhoto(uid, blob, ext);
           if (uploadedUrl && uploadedUrl.startsWith('https://')) {
@@ -170,13 +256,23 @@ export function ChecklistDrawer({
         // Fallback to DataURL below
       }
       if (!dataUrl) {
-        dataUrl = await compressPhotoToDataUrl(file);
+        dataUrl = await compressPhotoToDataUrl(file, 900, 140000, watermark);
       }
       setItemValue(itemId, { dataUrl });
-      toast.success(
-        dataUrl.startsWith('https://') ? 'Đã tải ảnh lên đám mây ✓' : 'Đã đính kèm ảnh chụp ✓',
-        { id: loadingId },
-      );
+      setStalePhotos(prev => {
+        const next = { ...prev };
+        if (staleMinutes > 0) next[itemId] = staleMinutes;
+        else delete next[itemId];
+        return next;
+      });
+      if (staleMinutes > 0) {
+        toast.warning('Ảnh chụp cách đây hơn 15 phút — đã gắn ghi chú đối soát.', { id: loadingId });
+      } else {
+        toast.success(
+          dataUrl.startsWith('https://') ? 'Đã đóng dấu & tải ảnh lên đám mây ✓' : 'Đã nén & đóng dấu ảnh chụp ✓',
+          { id: loadingId },
+        );
+      }
     } catch (err) {
       toast.error((err as Error)?.message || 'Không đọc được ảnh.', { id: loadingId });
     } finally {
@@ -243,6 +339,12 @@ export function ChecklistDrawer({
     });
     const assessment = assessWebAnswers(activeTemplate.items, values);
     const { structured, photos, seedingCount, lowStockAlert } = extractStructuredFields(activeTemplate, values);
+    const staleList = activeTemplate.items
+      .filter(it => it.type === 'photo' && stalePhotos[it.id] && values[it.id]?.dataUrl)
+      .map(it => `${it.label} (${stalePhotos[it.id]}p trước)`);
+    if (staleList.length > 0) {
+      structured.photoStaleWarning = staleList.join('; ').slice(0, 400);
+    }
     const answers = buildAnswersList(activeTemplate, values, generalNote);
 
     const payload = {
@@ -322,6 +424,9 @@ export function ChecklistDrawer({
 
       setValues({});
       setGeneralNote('');
+      setStalePhotos({});
+      setDraftRestored(false);
+      if (draftKey) void deleteChecklistDraft(draftKey);
       onOpenChange(false);
       toast.warning('Đang ngoại tuyến — đã lưu phiếu vào thiết bị, sẽ tự đồng bộ khi có mạng ✓');
     };
@@ -393,12 +498,21 @@ export function ChecklistDrawer({
 
       setValues({});
       setGeneralNote('');
+      setStalePhotos({});
+      setDraftRestored(false);
+      if (draftKey) void deleteChecklistDraft(draftKey);
       onOpenChange(false);
 
+      const receiptCode = shortSubmissionCode(docId);
+      const codeTag = receiptCode ? ` (${receiptCode})` : '';
       if (timeliness.status === 'late' && activeTemplate.reportType === 'dau_ca') {
-        toast.warning(`Đã nộp Checklist đầu ca (muộn ${timeliness.lateMinutes}p sau mốc ${OPEN_CHECKLIST_GRACE_MINUTES}p).`);
+        toast.warning(`Đã nộp Checklist đầu ca${codeTag} (muộn ${timeliness.lateMinutes}p sau mốc ${OPEN_CHECKLIST_GRACE_MINUTES}p).`);
       } else {
-        toast.success(zaloDelivered ? 'Đã nộp Checklist & báo ngay lên Zalo ✓' : 'Đã nộp Checklist thành công ✓');
+        toast.success(
+          zaloDelivered
+            ? `Đã nộp Checklist${codeTag} & báo ngay lên Zalo ✓`
+            : `Đã nộp Checklist thành công${codeTag} ✓`,
+        );
       }
     } catch (error) {
       if (isNetworkOrOfflineError(error)) {
@@ -462,6 +576,40 @@ export function ChecklistDrawer({
         </DrawerHeader>
 
         <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+          {draftRestored && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/8 px-3 py-2 text-xs">
+              <span className="font-medium text-primary">Đã khôi phục bản nháp chưa nộp ✓</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                onClick={() => {
+                  setValues({});
+                  setGeneralNote('');
+                  setStalePhotos({});
+                  setDraftRestored(false);
+                  if (draftKey) void deleteChecklistDraft(draftKey);
+                  toast.info('Đã xóa bản nháp.');
+                }}
+              >
+                <RotateCcw className="h-3 w-3" />
+                Xóa nháp
+              </Button>
+            </div>
+          )}
+
+          <StaffPicker
+            staff={staffPublic}
+            selectedName={employeeName}
+            selectedCode={employeeCode}
+            disabled={submitting}
+            onSelect={(name, code) => {
+              setEmployeeName(name);
+              setEmployeeCode(code);
+            }}
+          />
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="v3-cl-name">Tên nhân viên *</Label>
@@ -571,15 +719,31 @@ export function ChecklistDrawer({
                     )}
 
                     {item.type === 'photo' && (
-                      <PhotoDropzone
-                        previewUrl={entry.dataUrl || null}
-                        noteValue={entry.note || ''}
-                        onNoteChange={val => setItemValue(item.id, { note: val })}
-                        onFileSelect={file => handlePhotoUpload(item.id, file)}
-                        onClear={() => setItemValue(item.id, { dataUrl: undefined })}
-                        loading={uploadingPhotoId === item.id}
-                        disabled={submitting}
-                      />
+                      <div className="space-y-1.5">
+                        <PhotoDropzone
+                          previewUrl={entry.dataUrl || null}
+                          noteValue={entry.note || ''}
+                          onNoteChange={val => setItemValue(item.id, { note: val })}
+                          onFileSelect={file => handlePhotoUpload(item.id, file)}
+                          onClear={() => {
+                            setItemValue(item.id, { dataUrl: undefined });
+                            setStalePhotos(prev => {
+                              if (!prev[item.id]) return prev;
+                              const next = { ...prev };
+                              delete next[item.id];
+                              return next;
+                            });
+                          }}
+                          loading={uploadingPhotoId === item.id}
+                          disabled={submitting}
+                        />
+                        {Boolean(stalePhotos[item.id]) && Boolean(entry.dataUrl) && (
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
+                            <span>Ảnh chụp cách đây ~{stalePhotos[item.id]} phút (sẽ ghi chú đối soát gửi quản lý).</span>
+                          </div>
+                        )}
+                      </div>
                     )}
 
                     {item.type === 'text' && (

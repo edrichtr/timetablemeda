@@ -117,6 +117,7 @@ export function AdminShell() {
   const [zaloOps, setZaloOps] = React.useState<ZaloOperationsConfig>(() => normalizeZaloOperations(DEFAULT_ZALO_OPERATIONS));
   const [perfRows, setPerfRows] = React.useState<PerformanceSummaryRow[]>([]);
   const [emuQuery, setEmuQuery] = React.useState('');
+  const lastStaffPublicJsonRef = React.useRef('');
 
   const recentChecklistsRef = React.useRef<ChecklistSubmission[]>(recentChecklists);
   recentChecklistsRef.current = recentChecklists;
@@ -203,6 +204,21 @@ export function AdminShell() {
     }
     return api.watchRoster(config.week, list => setRegistrations(list));
   }, [api, isAdmin, config?.week]);
+
+  React.useEffect(() => {
+    if (!api || !isAdmin || staff.length === 0) return;
+    const activeList = staff
+      .filter(s => s.active)
+      .map(s => ({ code: s.code, name: s.name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.code.localeCompare(b.code));
+    const serialized = JSON.stringify(activeList);
+    if (serialized === lastStaffPublicJsonRef.current) return;
+    lastStaffPublicJsonRef.current = serialized;
+    api.saveStaffPublic(activeList).catch(() => {
+      // Allow retry if sync failed
+      lastStaffPublicJsonRef.current = '';
+    });
+  }, [api, isAdmin, staff]);
 
   const checklistStart = React.useMemo(() => {
     if (!checklistConn || checklistConn.matchingEnabled === false) return null;

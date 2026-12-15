@@ -11,7 +11,8 @@ import { DAY_NAMES, EMPLOYEE_CODE, SHIFTS } from '@/lib/constants';
 import { WeekConfig, isRegistrationOpen } from '@/lib/cycle';
 import { cn, dayDate, fmtDayMonth, formatWeekRange } from '@/lib/utils';
 import { ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage } from '@/lib/zalo-flow';
-import type { FirebaseApi } from '@/lib/firebase-service';
+import type { FirebaseApi, PublicStaffMember } from '@/lib/firebase-service';
+import { StaffPicker } from './staff-picker';
 
 interface RegistrationViewProps {
   config: WeekConfig | null;
@@ -20,6 +21,7 @@ interface RegistrationViewProps {
   uid: string | null;
   legacyId: string | null;
   api: FirebaseApi | null;
+  staffPublic?: PublicStaffMember[];
   employeeName: string;
   employeeCode: string;
   onProfileChange: (name: string, code: string) => void;
@@ -33,6 +35,7 @@ export function RegistrationView({
   uid,
   legacyId,
   api,
+  staffPublic = [],
   employeeName,
   employeeCode,
   onProfileChange,
@@ -187,6 +190,13 @@ export function RegistrationView({
 
         <CardContent>
           <form onSubmit={handleSave} className="space-y-4">
+            <StaffPicker
+              staff={staffPublic}
+              selectedName={employeeName}
+              selectedCode={employeeCode}
+              disabled={!isOpen}
+              onSelect={(name, code) => onProfileChange(name, code)}
+            />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="reg-emp-name">Họ tên nhân viên *</Label>

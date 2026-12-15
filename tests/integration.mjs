@@ -307,11 +307,13 @@ try {
     await manager.getByRole('button', { name: 'Thêm nhân viên' }).click();
     await manager.getByText(code, { exact: true }).waitFor();
   }
+  await denied(setDoc(doc(staff, 'meda/staffPublic'), { staff: [], updatedAt: Date.now() }));
 
   // Employee submits registration on Đăng ký ca tab
   await navEmp(emp, 'Đăng ký ca').click();
-  await emp.locator('#reg-emp-name').fill(fullName);
-  await emp.locator('#reg-emp-code').fill('nv01');
+  await emp.locator('select[aria-label="Chọn nhanh nhân viên"] option[value="NV01"]').waitFor({ state: 'attached' });
+  await emp.locator('select[aria-label="Chọn nhanh nhân viên"]').selectOption('NV01');
+  await emp.waitForFunction((expectedName) => document.querySelector('#reg-emp-name')?.value === expectedName, fullName);
   await emp.locator('form div.rounded-xl', { hasText: 'Thứ 2' }).getByRole('button', { name: /Chiều/ }).click();
   await emp.locator('form div.rounded-xl', { hasText: 'Thứ 6' }).getByRole('button', { name: /Ca 2 tối/ }).click();
   await emp.getByText('2 ca đã chọn').waitFor();
@@ -329,12 +331,18 @@ try {
   assert.deepEqual(submitted.get('slots'), { '0C': true, '4T2': true });
   await denied(getDoc(doc(staff, 'meda_regs/' + submitted.id)));
 
-  // Employee submits Web Checklist Đầu ca via Drawer
+  // Employee submits Web Checklist Đầu ca via Drawer (including Dexie draft auto-save restore + short receipt code)
   await navEmp(emp, 'Checklist').click();
   await emp.getByRole('button', { name: /Báo cáo ĐẦU CA/ }).click();
   const drawer = emp.locator('[role="dialog"]');
   await drawer.waitFor();
   await drawer.getByRole('button', { name: 'Đạt nhanh tất cả' }).click();
+  await emp.waitForTimeout(550);
+  await emp.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+  await emp.getByRole('button', { name: /Báo cáo ĐẦU CA/ }).click();
+  await drawer.waitFor();
+  await drawer.getByText('Đã khôi phục bản nháp chưa nộp ✓').waitFor();
   const photoNotes = drawer.getByPlaceholder('Ghi chú ảnh (tuỳ chọn hoặc thay thế khi camera lỗi)…');
   for (let i = 0; i < 3; i++) {
     await photoNotes.nth(i).fill('Đã kiểm tra thực tế ' + (i + 1));
@@ -345,6 +353,9 @@ try {
   assert.equal(webChecklists.length, 1);
   assert.equal(webChecklists[0].get('source'), 'web');
   assert.equal(webChecklists[0].get('templateId'), 'dau_ca');
+  const receiptShort = '#' + webChecklists[0].id.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase();
+  await navEmp(emp, 'Lịch sử').click();
+  await emp.getByText(receiptShort, { exact: true }).waitFor();
 
   // Verify employee can read own checklist submission but cannot read another employee's submission
   const ownChecklistRef = doc(staff, 'meda_checklist_submissions/own-read-check');

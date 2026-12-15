@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input, Label } from '@/components/ui/input';
 import { DataTable } from '@/components/ui/data-table';
 import { KpiCard } from '@/components/ui/kpi-card';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   ChartConfig,
   ChartContainer,
@@ -248,6 +249,14 @@ export function PerformancePanel({
 
   return (
     <div className="space-y-4">
+      {loading && rows.length === 0 ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Đang tải hiệu suất">
+          <Skeleton className="h-24 w-full rounded-2xl" />
+          <Skeleton className="h-24 w-full rounded-2xl" />
+          <Skeleton className="h-24 w-full rounded-2xl" />
+          <Skeleton className="h-24 w-full rounded-2xl" />
+        </div>
+      ) : (
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard
           title="Điểm TB nhóm"
@@ -290,6 +299,7 @@ export function PerformancePanel({
           icon={<Sparkles />}
         />
       </div>
+      )}
 
       {rows.length > 0 && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -398,6 +408,13 @@ export function PerformancePanel({
           </div>
         </CardHeader>
         <CardContent>
+          {loading && rows.length === 0 ? (
+            <div className="space-y-2 py-2">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+            </div>
+          ) : (
           <DataTable
             columns={columns}
             data={filteredRows}
@@ -418,6 +435,7 @@ export function PerformancePanel({
               </div>
             }
           />
+          )}
         </CardContent>
       </Card>
     </div>

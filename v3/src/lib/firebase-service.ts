@@ -66,6 +66,11 @@ import { ZaloOperationsConfig, ZaloPublicConfig, ZaloQueueEntry } from './zalo-f
 
 export type AppMode = 'employee' | 'admin';
 
+export interface PublicStaffMember {
+  code: string;
+  name: string;
+}
+
 const appCache = new Map<AppMode, { app: FirebaseApp; auth: ReturnType<typeof getAuth>; db: Firestore }>();
 
 export function isLocalEmulatorMode(): boolean {
@@ -387,6 +392,18 @@ export function createFirebaseClient(mode: AppMode) {
     watchStaff: (next: (list: StaffMember[]) => void, error?: (err: Error) => void) =>
       listen<{ docs: DocumentSnapshot[] }>(collection(db, 'meda_staff'), snap =>
         next(snap.docs.map(row => ({ ...(row.data() as Omit<StaffMember, 'code'>), code: row.id }))), error),
+    watchStaffPublic: (next: (list: PublicStaffMember[]) => void, error?: (err: Error) => void) =>
+      listen<DocumentSnapshot>(
+        stateDoc('staffPublic'),
+        snap => {
+          const list = snap.data()?.staff;
+          next(Array.isArray(list) ? (list as PublicStaffMember[]) : []);
+        },
+        error,
+        { allowCache: true },
+      ),
+    saveStaffPublic: (staff: PublicStaffMember[]) =>
+      setDoc(stateDoc('staffPublic'), { staff: staff.slice(0, 200), updatedAt: Date.now() }),
     saveStaff: (code: string, name: string, active: boolean, adding: boolean) =>
       runTransaction(db, async tx => {
         const ref = doc(db, 'meda_staff', code);

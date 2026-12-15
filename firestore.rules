@@ -43,6 +43,13 @@ service cloud.firestore {
         request.resource.data.keys().hasOnly(['enabled', 'botName', 'siteUrl', 'relayUrl', 'events', 'updatedAt']) &&
         (!('relayUrl' in request.resource.data) || (request.resource.data.relayUrl is string && request.resource.data.relayUrl.size() <= 500));
     }
+    match /meda/staffPublic {
+      allow get: if member();
+      allow create, update: if admin() &&
+        request.resource.data.keys().hasOnly(['staff', 'updatedAt']) &&
+        request.resource.data.staff is list &&
+        request.resource.data.staff.size() <= 200;
+    }
     match /meda/{marker} {
       allow create, update: if admin() && marker in ['cycle', 'lastReset'];
     }

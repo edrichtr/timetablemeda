@@ -36,7 +36,7 @@ import {
   markOutboxError,
   saveLocalHistory,
 } from '@/lib/employee-db';
-import { createFirebaseClient, FirebaseApi } from '@/lib/firebase-service';
+import { createFirebaseClient, FirebaseApi, PublicStaffMember } from '@/lib/firebase-service';
 import { ChecklistSubmission } from '@/lib/workforce-report';
 import { DEFAULT_ZALO_PUBLIC, ZaloPublicConfig, dispatchZaloNotification, formatZaloMessage, normalizeZaloPublic } from '@/lib/zalo-flow';
 import { cn } from '@/lib/utils';
@@ -108,6 +108,7 @@ export function EmployeeShell() {
   const [schedule, setSchedule] = React.useState<{ week?: string; cells?: Record<string, Array<string | { name: string; employeeCode?: string }>> } | null>(null);
   const [myReg, setMyReg] = React.useState<Record<string, unknown> | null>(null);
   const [templates, setTemplates] = React.useState<ChecklistTemplate[]>(() => normalizeTemplates(null));
+  const [staffPublic, setStaffPublic] = React.useState<PublicStaffMember[]>([]);
   const [zaloPublic, setZaloPublic] = React.useState<ZaloPublicConfig>(() => normalizeZaloPublic(DEFAULT_ZALO_PUBLIC));
   const zaloPublicRef = React.useRef(zaloPublic);
   React.useEffect(() => {
@@ -185,6 +186,7 @@ export function EmployeeShell() {
         client.watchState('schedule', s => setSchedule(s as typeof schedule)),
         client.watchZaloPublic(pub => setZaloPublic(normalizeZaloPublic(pub))),
         client.watchChecklistTemplates(list => setTemplates(normalizeTemplates(list))),
+        client.watchStaffPublic(list => setStaffPublic(list)),
       ];
     });
 
@@ -547,6 +549,7 @@ export function EmployeeShell() {
             config={config}
             schedule={schedule}
             templates={templates}
+            staffPublic={staffPublic}
             employeeName={employeeName}
             employeeCode={employeeCode}
             onProfileChange={handleProfileChange}
@@ -566,6 +569,7 @@ export function EmployeeShell() {
             uid={uid}
             legacyId={legacyId}
             api={api}
+            staffPublic={staffPublic}
             employeeName={employeeName}
             employeeCode={employeeCode}
             onProfileChange={handleProfileChange}
@@ -667,6 +671,7 @@ export function EmployeeShell() {
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
         templates={templates}
+        staffPublic={staffPublic}
         initialTemplateId={drawerTemplateId}
         initialShift={drawerShift}
         initialName={employeeName}

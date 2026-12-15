@@ -20,9 +20,22 @@ export interface OfflineOutboxItem {
   lastError?: string;
 }
 
+export interface ChecklistDraftItem {
+  draftKey: string;
+  templateId: string;
+  date: string;
+  shift: string;
+  employeeName: string;
+  employeeCode: string;
+  values: Record<string, unknown>;
+  generalNote: string;
+  updatedAt: number;
+}
+
 type MedaOfflineDb = Dexie & {
   history: EntityTable<OfflineHistoryItem, 'localId'>;
   outbox: EntityTable<OfflineOutboxItem, 'localId'>;
+  drafts: EntityTable<ChecklistDraftItem, 'draftKey'>;
 };
 
 let dbInstance: MedaOfflineDb | null = null;
@@ -38,6 +51,11 @@ function getEmployeeDb(): MedaOfflineDb | null {
     db.version(1).stores({
       history: '++localId, id, profileKey, uid, date, submittedAt, syncStatus',
       outbox: '++localId, createdAt, status, uid',
+    });
+    db.version(2).stores({
+      history: '++localId, id, profileKey, uid, date, submittedAt, syncStatus',
+      outbox: '++localId, createdAt, status, uid',
+      drafts: 'draftKey, updatedAt',
     });
     dbInstance = db;
     return db;
@@ -58,6 +76,40 @@ export function getProfileKey(name: string, code?: string | null): string {
     .replace(/\s+/g, ' ')
     .toLowerCase();
   return cleanName ? `name:${cleanName}` : 'anonymous';
+}
+
+export function makeDraftKey(templateId: string, date: string, shift: string): string {
+  return `${templateId || 'dau_ca'}|${date || ''}|${shift || 'C'}`;
+}
+
+export async function loadChecklistDraft(draftKey: string): Promise<ChecklistDraftItem | null> {
+  const db = getEmployeeDb();
+  if (!db || !draftKey) return null;
+  try {
+    return (await db.drafts.get(draftKey)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveChecklistDraft(draft: ChecklistDraftItem): Promise<void> {
+  const db = getEmployeeDb();
+  if (!db || !draft.draftKey) return;
+  try {
+    await db.drafts.put(draft);
+  } catch {
+    // Ignore storage errors so UI stays responsive
+  }
+}
+
+export async function deleteChecklistDraft(draftKey: string): Promise<void> {
+  const db = getEmployeeDb();
+  if (!db || !draftKey) return;
+  try {
+    await db.drafts.delete(draftKey);
+  } catch {
+    // Ignore storage errors so UI stays responsive
+  }
 }
 
 export async function saveLocalHistory(item: Omit<OfflineHistoryItem, 'localId'>): Promise<number | null> {

@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { DAY_NAMES, SHIFTS } from '@/lib/constants';
 import { WeekConfig } from '@/lib/cycle';
-import { cn, dayDate, fmtDateTime, fmtDayMonth } from '@/lib/utils';
+import { cn, dayDate, fmtDateTime, fmtDayMonth, shortSubmissionCode } from '@/lib/utils';
 import type { LocalSubmittedItem } from './checklist-drawer';
 
 interface HistoryViewProps {
@@ -108,6 +108,11 @@ export function HistoryView({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <strong className="text-sm">{item.templateTitle}</strong>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {shortSubmissionCode(item.id) && (
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {shortSubmissionCode(item.id)}
+                          </Badge>
+                        )}
                         {item.syncStatus === 'pending' ? (
                           <Badge variant="warning">
                             <CloudOff className="h-3 w-3" />

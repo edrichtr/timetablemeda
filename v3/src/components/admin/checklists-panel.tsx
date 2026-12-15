@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input, Label } from '@/components/ui/input';
 import { DataTable } from '@/components/ui/data-table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SHIFTS } from '@/lib/constants';
 import { isLowStockWarning, todayVietnam } from '@/lib/checklist-templates';
@@ -25,7 +26,7 @@ import {
   submissionToDauCaRow,
   syncToGoogleSheetWebhook,
 } from '@/lib/sheets-export';
-import { fmtDateTime } from '@/lib/utils';
+import { fmtDateTime, shortSubmissionCode } from '@/lib/utils';
 import type { FirebaseApi } from '@/lib/firebase-service';
 import { ChecklistSubmission, monthRange } from '@/lib/workforce-report';
 import { ChecklistTemplateEditor } from './checklist-template-editor';
@@ -338,7 +339,11 @@ function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }
         </CardHeader>
         <CardContent className="space-y-3">
           {range && isLoadingMonth && mergedSubmissions.length === 0 && (
-            <p className="text-xs text-muted-foreground">Đang tải dữ liệu phiếu tháng {month}…</p>
+            <div className="space-y-2 py-1" aria-label="Đang tải danh sách phiếu">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+            </div>
           )}
           {isMonthError && (
             <p className="text-xs text-destructive">Không tải được danh sách phân trang tháng {month}.</p>
@@ -396,11 +401,23 @@ function ChecklistsSubmissionsView({ api, submissions, relayUrl, webhookSecret }
             <>
               <DialogHeader>
                 <DialogTitle>{selectedSub.templateTitle || 'Chi tiết Checklist'}</DialogTitle>
-                <div className="text-xs text-muted-foreground">
-                  {selectedSub.employee}{selectedSub.matchedCode ? ` (${selectedSub.matchedCode})` : ''} · {selectedSub.date} · {fmtDateTime(selectedSub.submittedAt)}
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  {shortSubmissionCode(selectedSub.id) && (
+                    <Badge variant="outline" className="font-mono text-[11px]">
+                      {shortSubmissionCode(selectedSub.id)}
+                    </Badge>
+                  )}
+                  <span>
+                    {selectedSub.employee}{selectedSub.matchedCode ? ` (${selectedSub.matchedCode})` : ''} · {selectedSub.date} · {fmtDateTime(selectedSub.submittedAt)}
+                  </span>
                 </div>
               </DialogHeader>
               <div className="space-y-3">
+                {typeof selectedSub.structured?.photoStaleWarning === 'string' && selectedSub.structured.photoStaleWarning.trim() && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                    ⚠ Ảnh đối soát: {selectedSub.structured.photoStaleWarning}
+                  </div>
+                )}
                 {Array.isArray(selectedSub.photos) && selectedSub.photos.some(p => p.dataUrl || p.note) && (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {selectedSub.photos.map((p, idx) => (
