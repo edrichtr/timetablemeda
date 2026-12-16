@@ -213,7 +213,7 @@ export function PerformancePanel({
     {
       accessorKey: 'name',
       header: 'Nhân viên',
-      cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+      cell: ({ row }) => <span className="font-medium whitespace-nowrap">{row.original.name}</span>,
     },
     {
       accessorKey: 'openOnTime',
@@ -256,7 +256,7 @@ export function PerformancePanel({
       accessorKey: 'score',
       header: 'Điểm (/100)',
       cell: ({ row }) => (
-        <span className="font-semibold">
+        <span className="font-semibold tabular-nums">
           {row.original.score != null ? `${row.original.score}/100` : '—'}
         </span>
       ),
@@ -364,7 +364,7 @@ export function PerformancePanel({
             <CardContent>
               <ChartContainer config={STAFF_CHART_CONFIG} className="h-64 w-full">
                 <BarChart data={staffChartData} margin={{ top: 8, right: 8, left: -16, bottom: 4 }}>
-                  <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" strokeOpacity={0.75} />
                   <XAxis
                     dataKey="name"
                     tickLine={false}
@@ -394,7 +394,7 @@ export function PerformancePanel({
             <CardContent>
               <ChartContainer config={GRADE_CHART_CONFIG} className="h-64 w-full">
                 <BarChart data={gradeChartData} margin={{ top: 8, right: 8, left: -16, bottom: 4 }}>
-                  <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" strokeOpacity={0.75} />
                   <XAxis dataKey="grade" tickLine={false} axisLine={false} fontSize={11} />
                   <YAxis allowDecimals={false} tickLine={false} axisLine={false} fontSize={11} />
                   <ChartTooltip content={<ChartTooltipContent />} />
@@ -431,10 +431,18 @@ export function PerformancePanel({
                   type="month"
                   value={month}
                   onChange={e => setMonth(e.target.value)}
-                  className="w-40 h-9"
+                  className="w-40 h-10 tabular-nums"
                 />
               </div>
-              <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => loadPerformance(month)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-label="Làm mới hiệu suất"
+                title="Làm mới dữ liệu"
+                disabled={loading}
+                onClick={() => loadPerformance(month)}
+              >
                 <RefreshCw className="h-3.5 w-3.5" />
               </Button>
               <Button
@@ -474,11 +482,12 @@ export function PerformancePanel({
             searchPlaceholder={viewMode === 'daily' ? 'Tìm theo ngày, mã NV hoặc tên…' : 'Tìm theo mã NV hoặc tên…'}
             toolbar={
               <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-                <div className="flex flex-wrap gap-1.5">
+                <div className="inline-flex flex-wrap rounded-xl bg-secondary/75 p-1 gap-1">
                   <Button
                     type="button"
                     size="sm"
-                    variant={viewMode === 'monthly' ? 'default' : 'outline'}
+                    variant={viewMode === 'monthly' ? 'default' : 'ghost'}
+                    className={viewMode === 'monthly' ? 'shadow-xs' : 'text-muted-foreground hover:text-foreground'}
                     onClick={() => setViewMode('monthly')}
                   >
                     Tổng hợp cả tháng ({rows.length})
@@ -486,7 +495,8 @@ export function PerformancePanel({
                   <Button
                     type="button"
                     size="sm"
-                    variant={viewMode === 'daily' ? 'default' : 'outline'}
+                    variant={viewMode === 'daily' ? 'default' : 'ghost'}
+                    className={viewMode === 'daily' ? 'shadow-xs' : 'text-muted-foreground hover:text-foreground'}
                     onClick={() => setViewMode('daily')}
                   >
                     Chi tiết từng ngày ({dailyRows.length})

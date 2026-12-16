@@ -302,12 +302,12 @@ export function AdminShell() {
 
   if (!isAdmin) {
     return (
-      <div className="min-h-screen flex flex-col">
-        <header className="border-b bg-card/85 backdrop-blur-md">
+      <div className="min-h-dvh flex flex-col bg-[radial-gradient(ellipse_at_top,_var(--color-secondary)_0%,_transparent_65%)]">
+        <header className="sticky top-0 z-20 border-b bg-card/90 backdrop-blur-md">
           <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
             <div className="flex items-center gap-2.5">
-              <img src={assetPath('/me-da.jpg')} alt="Mê Đá" className="h-9 w-9 rounded-lg object-cover border" />
-              <span className="font-bold text-sm">Mê Đá · Quản trị viên v3</span>
+              <img src={assetPath('/me-da.jpg')} alt="Mê Đá" className="h-9 w-9 rounded-xl object-cover border shadow-xs" />
+              <span className="font-bold text-sm tracking-tight">Mê Đá · Quản trị viên v3</span>
             </div>
             <div className="flex items-center gap-1.5">
               <ThemeToggle />
@@ -319,14 +319,14 @@ export function AdminShell() {
         </header>
 
         <main className="flex flex-1 items-center justify-center px-4 py-10">
-          <Card className="w-full max-w-md shadow-lg">
-            <CardHeader>
-              <div className="mb-2 inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/12 text-primary">
-                <ShieldCheck className="h-6 w-6" />
+          <Card className="w-full max-w-md shadow-xl">
+            <CardHeader className="space-y-2 pb-4">
+              <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/12 text-primary ring-1 ring-inset ring-primary/15">
+                <ShieldCheck className="h-6 w-6" aria-hidden="true" />
               </div>
               <CardTitle className="text-xl">Đăng nhập Quản lý Mê Đá</CardTitle>
               <CardDescription>
-                Sử dụng tài khoản quản trị Firebase `lichlammeda` để xếp lịch kéo-thả, xem hiệu suất và quản lý Zalo 24/7
+                Sử dụng tài khoản quản trị Firebase lichlammeda để xếp lịch kéo-thả, xem hiệu suất và quản lý Zalo 24/7.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -354,7 +354,11 @@ export function AdminShell() {
                     required
                   />
                 </div>
-                {authError && <p className="text-xs text-destructive font-medium">{authError}</p>}
+                {authError && (
+                  <p role="alert" className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive font-medium">
+                    {authError}
+                  </p>
+                )}
                 <Button type="submit" size="lg" className="w-full" disabled={loggingIn || isAdmin === null}>
                   {loggingIn ? 'Đang đăng nhập…' : 'Đăng nhập Dashboard'}
                 </Button>
@@ -366,18 +370,22 @@ export function AdminShell() {
     );
   }
 
+  const alertChecklistCount = kpis.lateCount + kpis.lowStockCount;
+  const todayStr = todayVietnam();
+
   return (
-    <div className="min-h-screen flex bg-background">
-      {/* Desktop Left Sidebar */}
+    <div className="min-h-dvh flex bg-background">
+      {/* Desktop Left Sidebar — sticky flex track eliminates content overlap cleanly */}
       <aside
+        aria-label="Menu quản trị"
         className={cn(
-          'hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 border-r bg-card transition-all duration-200',
+          'hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-dvh shrink-0 z-30 border-r bg-card/95 backdrop-blur-sm transition-[width] duration-200',
           sidebarCollapsed ? 'lg:w-20' : 'lg:w-64',
         )}
       >
         <div
           className={cn(
-            'flex h-15 items-center border-b',
+            'flex h-14 items-center border-b shrink-0',
             sidebarCollapsed ? 'justify-center gap-1 px-1.5' : 'justify-between gap-2 px-4',
           )}
         >
@@ -385,12 +393,12 @@ export function AdminShell() {
             <img
               src={assetPath('/me-da.jpg')}
               alt="Mê Đá"
-              className={cn('rounded-lg object-cover border shrink-0', sidebarCollapsed ? 'h-8 w-8' : 'h-9 w-9')}
+              className={cn('rounded-xl object-cover border shadow-2xs shrink-0', sidebarCollapsed ? 'h-8 w-8' : 'h-9 w-9')}
             />
             {!sidebarCollapsed && (
               <div className="min-w-0">
-                <div className="font-bold text-sm truncate">Mê Đá Workspace</div>
-                <div className="text-[11px] text-muted-foreground truncate">SaaS v3 · Admin</div>
+                <div className="font-bold text-sm tracking-tight truncate">Mê Đá Workspace</div>
+                <div className="text-[11px] text-muted-foreground truncate">Điều phối · Văn Khê</div>
               </div>
             )}
           </div>
@@ -407,32 +415,61 @@ export function AdminShell() {
           </Button>
         </div>
 
-        <nav className={cn('flex-1 space-y-1', sidebarCollapsed ? 'p-2' : 'p-3')}>
+        <nav className={cn('flex-1 overflow-y-auto space-y-1', sidebarCollapsed ? 'p-2' : 'p-3')}>
           {NAV_ITEMS.map(item => {
             const Icon = item.icon;
             const active = section === item.id;
+            const badgeCount =
+              item.id === 'checklists'
+                ? alertChecklistCount
+                : item.id === 'schedule'
+                  ? kpis.missingRegCount
+                  : 0;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
+                aria-current={active ? 'page' : undefined}
                 title={sidebarCollapsed ? item.label : undefined}
                 className={cn(
-                  'flex w-full items-center rounded-xl py-2.5 text-sm font-medium transition-colors cursor-pointer',
-                  sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3',
+                  'relative flex w-full items-center rounded-xl py-2.5 text-sm font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  sidebarCollapsed ? 'justify-center px-2' : 'justify-between gap-2.5 px-3',
                   active
-                    ? 'bg-primary text-primary-foreground shadow-xs'
-                    : 'text-muted-foreground hover:bg-secondary/70 hover:text-foreground',
+                    ? 'bg-primary text-primary-foreground shadow-sm'
+                    : 'text-muted-foreground hover:bg-secondary/75 hover:text-foreground',
                 )}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className={cn(sidebarCollapsed && 'sr-only')}>{item.label}</span>
+                <span className={cn('flex items-center min-w-0', !sidebarCollapsed && 'gap-2.5')}>
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className={cn('truncate', sidebarCollapsed && 'sr-only')}>{item.label}</span>
+                </span>
+                {badgeCount > 0 && !sidebarCollapsed && (
+                  <span
+                    className={cn(
+                      'inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-bold tabular-nums',
+                      active
+                        ? 'bg-primary-foreground/20 text-primary-foreground'
+                        : item.id === 'checklists'
+                          ? 'bg-destructive/15 text-destructive'
+                          : 'bg-amber-500/20 text-amber-900 dark:text-amber-200',
+                    )}
+                  >
+                    {badgeCount}
+                  </span>
+                )}
+                {badgeCount > 0 && sidebarCollapsed && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-2 top-2 h-2 w-2 rounded-full bg-accent ring-2 ring-card"
+                  />
+                )}
               </button>
             );
           })}
         </nav>
 
-        <div className={cn('border-t space-y-2', sidebarCollapsed ? 'p-2' : 'p-3')}>
+        <div className={cn('border-t space-y-2 shrink-0', sidebarCollapsed ? 'p-2' : 'p-3')}>
           <Button
             asChild
             variant="outline"
@@ -449,7 +486,7 @@ export function AdminShell() {
             type="button"
             variant="ghost"
             className={cn(
-              'w-full text-destructive hover:text-destructive',
+              'w-full text-destructive hover:bg-destructive/10 hover:text-destructive',
               sidebarCollapsed ? 'justify-center px-2' : 'justify-start',
             )}
             size="sm"
@@ -468,9 +505,9 @@ export function AdminShell() {
       </aside>
 
       {/* Main Content Area */}
-      <div className={cn('flex-1 flex flex-col min-w-0 lg:transition-[padding-left] lg:duration-200', sidebarCollapsed ? 'lg:pl-20' : 'lg:pl-64')}>
-        <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-2 border-b bg-card/90 backdrop-blur-md px-4 lg:px-6">
-          <div className="flex items-center gap-2 min-w-0">
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b bg-card/90 backdrop-blur-md px-4 lg:px-6">
+          <div className="flex items-center gap-2.5 min-w-0">
             <Button
               type="button"
               variant="ghost"
@@ -478,16 +515,20 @@ export function AdminShell() {
               className="lg:hidden"
               onClick={() => setMobileMenuOpen(o => !o)}
               aria-label="Mở menu quản trị"
+              aria-expanded={mobileMenuOpen}
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </Button>
-            <h1 className="font-semibold text-base sm:text-lg truncate">
+            <h1 className="font-semibold text-base sm:text-lg tracking-tight truncate">
               {NAV_ITEMS.find(n => n.id === section)?.label}
             </h1>
             {config?.week && <Badge variant="outline" className="hidden sm:inline-flex">Tuần {config.week}</Badge>}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2 shrink-0">
+            <Badge variant="secondary" className="hidden md:inline-flex font-mono text-[11px] tabular-nums">
+              {todayStr}
+            </Badge>
             <ThemeToggle />
             <Button asChild variant="outline" size="sm" className="lg:hidden">
               <Link href={`/${emuQuery}`}>Nhân viên</Link>
@@ -496,69 +537,83 @@ export function AdminShell() {
         </header>
 
         {mobileMenuOpen && (
-          <div className="border-b bg-card px-4 py-3 space-y-1 lg:hidden">
+          <div className="border-b bg-card px-4 py-3 space-y-1.5 lg:hidden shadow-md">
             {NAV_ITEMS.map(item => {
               const Icon = item.icon;
+              const active = section === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => { setSection(item.id); setMobileMenuOpen(false); }}
                   className={cn(
-                    'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium cursor-pointer',
-                    section === item.id ? 'bg-primary text-primary-foreground' : 'text-muted-foreground',
+                    'flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 min-h-11 text-sm font-medium cursor-pointer transition-colors',
+                    active ? 'bg-primary text-primary-foreground shadow-xs' : 'text-muted-foreground hover:bg-secondary/70 hover:text-foreground',
                   )}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                   {item.label}
                 </button>
               );
             })}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="w-full justify-start text-destructive"
-              onClick={() => api?.logout()}
-            >
-              <LogOut className="h-4 w-4" />
-              Đăng xuất
-            </Button>
+            <div className="pt-1 border-t">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start min-h-10 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => api?.logout()}
+              >
+                <LogOut className="h-4 w-4" />
+                Đăng xuất
+              </Button>
+            </div>
           </div>
         )}
 
         <main className="flex-1 px-4 py-5 lg:px-6 space-y-5 max-w-7xl w-full min-w-0 mx-auto">
-          {/* 4 Top KPI Cards */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <KpiCard
-              title="Trễ >30p hôm nay"
-              value={kpis.lateCount}
-              icon={<AlertTriangle />}
-              tone={kpis.lateCount > 0 ? 'danger' : 'default'}
-            />
+          {/* 4 Top SaaS KPI Cards — hidden on dedicated sub-KPI views to prevent double KPI stacking */}
+          {section !== 'performance' && section !== 'leader' && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <KpiCard
+                title="Trễ >30p hôm nay"
+                value={kpis.lateCount}
+                subtitle={kpis.lateCount > 0 ? 'Bấm để kiểm tra phiếu trễ' : 'Đúng mốc 30p đầu ca'}
+                icon={<AlertTriangle />}
+                tone={kpis.lateCount > 0 ? 'danger' : 'default'}
+                onClick={() => setSection('checklists')}
+              />
 
-            <KpiCard
-              title="Cảnh báo sắp hết NL"
-              value={kpis.lowStockCount}
-              icon={<PackageOpen />}
-              tone={kpis.lowStockCount > 0 ? 'warning' : 'default'}
-            />
+              <KpiCard
+                title="Cảnh báo sắp hết NL"
+                value={kpis.lowStockCount}
+                subtitle={kpis.lowStockCount > 0 ? 'Có mục báo sắp hết/thiếu' : 'Kho nguyên liệu ổn định'}
+                icon={<PackageOpen />}
+                tone={kpis.lowStockCount > 0 ? 'warning' : 'default'}
+                onClick={() => setSection('checklists')}
+              />
 
-            <KpiCard
-              title="Chưa ĐK tuần hiện tại"
-              value={kpis.missingRegCount}
-              icon={<UserX />}
-              tone={kpis.missingRegCount > 0 ? 'warning' : 'primary'}
-            />
+              <KpiCard
+                title="Chưa ĐK tuần hiện tại"
+                value={kpis.missingRegCount}
+                subtitle={kpis.missingRegCount > 0 ? 'Nhân viên đang hoạt động chưa nộp' : 'Đủ nhân sự đăng ký ca'}
+                icon={<UserX />}
+                tone={kpis.missingRegCount > 0 ? 'warning' : 'primary'}
+                onClick={() => setSection('schedule')}
+              />
 
-            <KpiCard
-              title="Hiệu suất TB tháng"
-              value={kpis.avgScore != null ? `${kpis.avgScore}đ` : '—'}
-              icon={<TrendingUp />}
-              tone={kpis.avgScore == null ? 'default' : kpis.avgScore >= 80 ? 'success' : kpis.avgScore >= 60 ? 'warning' : 'danger'}
-              progress={kpis.avgScore ?? undefined}
-            />
-          </div>
+              <KpiCard
+                title="Hiệu suất TB tháng"
+                value={kpis.avgScore != null ? `${kpis.avgScore}đ` : '—'}
+                subtitle="Xem bảng điểm & KPI tháng"
+                icon={<TrendingUp />}
+                tone={kpis.avgScore == null ? 'default' : kpis.avgScore >= 80 ? 'success' : kpis.avgScore >= 60 ? 'warning' : 'danger'}
+                progress={kpis.avgScore ?? undefined}
+                onClick={() => setSection('performance')}
+              />
+            </div>
+          )}
 
           {api && section === 'schedule' && (
             <ScheduleBoard

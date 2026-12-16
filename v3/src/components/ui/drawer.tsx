@@ -21,10 +21,10 @@ export function DrawerContent({
 }: React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content>) {
   return (
     <DrawerPrimitive.Portal>
-      <DrawerPrimitive.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs" />
+      <DrawerPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm" />
       <DrawerPrimitive.Content
         className={cn(
-          'fixed inset-x-0 bottom-0 z-50 mt-16 flex max-h-[92vh] flex-col rounded-t-3xl border bg-card text-card-foreground shadow-2xl outline-none',
+          'fixed inset-x-0 bottom-0 z-50 mt-16 flex max-h-[92dvh] flex-col rounded-t-3xl border bg-card text-card-foreground shadow-2xl outline-none',
           className,
         )}
         {...props}

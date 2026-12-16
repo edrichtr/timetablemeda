@@ -6,7 +6,6 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Input, Label } from '@/components/ui/input';
 import { DAY_NAMES, EMPLOYEE_CODE, SHIFTS } from '@/lib/constants';
 import { WeekConfig, isRegistrationOpen } from '@/lib/cycle';
 import { cn, dayDate, fmtDayMonth, formatWeekRange } from '@/lib/utils';
@@ -227,21 +226,22 @@ export function RegistrationView({
                             <button
                               key={key}
                               type="button"
+                              aria-pressed={picked}
                               disabled={!isOpen}
                               onClick={() => toggleSlot(key)}
                               className={cn(
-                                'flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-center transition-all cursor-pointer min-h-[54px]',
+                                'flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-center transition-all duration-150 active:scale-[0.98] cursor-pointer min-h-[56px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                                 picked
-                                  ? 'border-primary bg-primary text-primary-foreground shadow-sm'
-                                  : 'bg-card hover:bg-secondary/70',
-                                !isOpen && 'opacity-65 cursor-not-allowed',
+                                  ? 'border-primary bg-primary text-primary-foreground shadow-sm ring-2 ring-primary/20'
+                                  : 'bg-card hover:border-primary/45 hover:bg-secondary/45',
+                                !isOpen && 'opacity-65 cursor-not-allowed active:scale-100',
                               )}
                             >
                               <span className="flex items-center gap-1 text-xs font-semibold">
-                                {picked && <Check className="h-3.5 w-3.5" />}
+                                {picked && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
                                 {label}
                               </span>
-                              <span className={cn('text-[10px]', picked ? 'text-primary-foreground/85' : 'text-muted-foreground')}>
+                              <span className={cn('text-[10px] tabular-nums', picked ? 'text-primary-foreground/85' : 'text-muted-foreground')}>
                                 {time}
                               </span>
                             </button>
@@ -279,23 +279,23 @@ export function RegistrationView({
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="overflow-x-auto rounded-xl border">
+            <div className="overflow-x-auto rounded-xl border border-border/85">
               <table className="w-full text-xs sm:text-sm">
-                <thead className="border-b bg-secondary/50 text-muted-foreground">
+                <thead className="border-b bg-secondary/55 text-[11px] uppercase tracking-wider text-muted-foreground">
                   <tr>
-                    <th className="px-3 py-2 text-left">Ngày</th>
+                    <th className="px-3 py-2.5 text-left">Ngày</th>
                     {SHIFTS.map(([code, label, time]) => (
-                      <th key={code} className="px-3 py-2 text-left">
+                      <th key={code} className="px-3 py-2.5 text-left">
                         <div>{label}</div>
-                        <div className="text-[11px] font-normal">{time}</div>
+                        <div className="text-[10px] font-normal normal-case tabular-nums">{time}</div>
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y">
+                <tbody className="divide-y divide-border/70">
                   {DAY_NAMES.map((dayName, dayIdx) => (
-                    <tr key={dayName}>
-                      <td className="px-3 py-2.5 font-medium whitespace-nowrap">
+                    <tr key={dayName} className="hover:bg-secondary/25 transition-colors">
+                      <td className="px-3 py-2.5 font-medium whitespace-nowrap tabular-nums">
                         {dayName} · {fmtDayMonth(dayDate(config.week, dayIdx))}
                       </td>
                       {SHIFTS.map(([code]) => {
@@ -305,10 +305,17 @@ export function RegistrationView({
                             {list.length ? (
                               <div className="flex flex-wrap gap-1">
                                 {list.map((entry, idx) => {
-                                  const label = typeof entry === 'string'
-                                    ? entry
-                                    : (entry.employeeCode ? `${entry.name} (${entry.employeeCode})` : entry.name);
-                                  return <Badge key={idx} variant="secondary">{label}</Badge>;
+                                  const eName = typeof entry === 'string' ? entry : entry.name;
+                                  const eCode = typeof entry === 'string' ? '' : (entry.employeeCode || '');
+                                  const label = eCode ? `${eName} (${eCode})` : eName;
+                                  const isMe =
+                                    (employeeCode && eCode && eCode.toUpperCase() === employeeCode.trim().toUpperCase()) ||
+                                    (employeeName && eName.trim().toLowerCase() === employeeName.trim().toLowerCase());
+                                  return (
+                                    <Badge key={idx} variant={isMe ? 'default' : 'secondary'}>
+                                      {label}
+                                    </Badge>
+                                  );
                                 })}
                               </div>
                             ) : (

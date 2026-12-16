@@ -80,8 +80,8 @@ function DraggablePerson({ id, name, code, regCount, assignedCount }: DraggableP
       {...listeners}
       {...attributes}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-1.5 text-xs font-medium shadow-xs touch-none cursor-grab active:cursor-grabbing select-none',
-        isDragging && 'opacity-70 ring-2 ring-primary z-50',
+        'inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-1.5 text-xs font-medium shadow-xs transition-all duration-150 hover:border-primary/45 hover:shadow-sm touch-none cursor-grab active:cursor-grabbing select-none',
+        isDragging && 'opacity-75 ring-2 ring-primary z-50 scale-[1.02]',
       )}
     >
       <GripVertical className="h-3 w-3 text-muted-foreground" />
@@ -124,12 +124,16 @@ function DroppableSlotCell({
     <div
       ref={setNodeRef}
       className={cn(
-        'min-h-[82px] rounded-xl border p-2 transition-colors space-y-1.5',
+        'min-h-[88px] rounded-xl border p-2.5 transition-all duration-150 space-y-1.5',
         isOver
-          ? 'border-primary bg-primary/10 ring-1 ring-primary'
+          ? 'border-primary bg-primary/10 ring-2 ring-primary/30'
           : hasAdjacent
-            ? 'border-destructive/50 bg-destructive/5'
-            : 'bg-background/60',
+            ? 'border-destructive/55 bg-destructive/[0.06]'
+            : assigned.length === 0
+              ? 'border-dashed border-border bg-secondary/25'
+              : missingCount > 0
+                ? 'border-amber-500/45 bg-amber-500/[0.06]'
+                : 'border-emerald-600/30 bg-emerald-500/[0.04]',
       )}
     >
       {(assigned.length === 0 || missingCount > 0 || hasAdjacent) && (
@@ -656,21 +660,21 @@ export function ScheduleBoard({
                 max={10}
                 value={perSlot}
                 onChange={e => setPerSlot(Math.max(1, Math.min(10, Number(e.target.value) || 2)))}
-                className="w-20 h-9"
+                className="w-20 h-10 tabular-nums"
               />
               <Button type="button" variant="outline" size="sm" disabled={savingPer} onClick={handleSavePerSlot}>
                 {savingPer ? 'Đang lưu…' : 'Lưu định mức'}
               </Button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-dashed">
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-dashed">
               <Label htmlFor="v3-manual-deadline">Hạn đóng đơn (VN):</Label>
               <Input
                 id="v3-manual-deadline"
                 type="datetime-local"
                 value={deadlineInput}
                 onChange={e => setDeadlineInput(e.target.value)}
-                className="w-full min-w-0 max-w-full sm:w-auto sm:min-w-[205px] h-9"
+                className="w-full min-w-0 max-w-full sm:w-auto sm:min-w-[205px] h-10 tabular-nums"
               />
               <Button
                 type="button"
@@ -704,11 +708,12 @@ export function ScheduleBoard({
           <CardContent className="space-y-3">
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="space-y-1">
-                <Label>Ngày mở đơn</Label>
+                <Label htmlFor="v3-open-day">Ngày mở đơn</Label>
                 <select
+                  id="v3-open-day"
                   value={autoCfg.openDay}
                   onChange={e => setAutoCfg(prev => ({ ...prev, openDay: Number(e.target.value) }))}
-                  className="flex h-9 w-full rounded-lg border border-input bg-card px-2.5 text-xs"
+                  className="flex h-10 w-full rounded-lg border border-input bg-card px-3 text-base sm:text-sm text-foreground shadow-xs transition-colors hover:border-primary/40 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {WEEKDAY_LABELS.map((lbl, idx) => (
                     <option key={idx} value={idx}>{lbl}</option>
@@ -716,20 +721,22 @@ export function ScheduleBoard({
                 </select>
               </div>
               <div className="space-y-1">
-                <Label>Giờ mở</Label>
+                <Label htmlFor="v3-open-time">Giờ mở</Label>
                 <Input
+                  id="v3-open-time"
                   type="time"
                   value={autoCfg.openTime}
                   onChange={e => setAutoCfg(prev => ({ ...prev, openTime: e.target.value }))}
-                  className="h-9"
+                  className="h-10 tabular-nums"
                 />
               </div>
               <div className="space-y-1">
-                <Label>Ngày đóng đơn</Label>
+                <Label htmlFor="v3-close-day">Ngày đóng đơn</Label>
                 <select
+                  id="v3-close-day"
                   value={autoCfg.closeDay}
                   onChange={e => setAutoCfg(prev => ({ ...prev, closeDay: Number(e.target.value) }))}
-                  className="flex h-9 w-full rounded-lg border border-input bg-card px-2.5 text-xs"
+                  className="flex h-10 w-full rounded-lg border border-input bg-card px-3 text-base sm:text-sm text-foreground shadow-xs transition-colors hover:border-primary/40 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {WEEKDAY_LABELS.map((lbl, idx) => (
                     <option key={idx} value={idx}>{lbl}</option>
@@ -737,12 +744,13 @@ export function ScheduleBoard({
                 </select>
               </div>
               <div className="space-y-1">
-                <Label>Giờ đóng</Label>
+                <Label htmlFor="v3-close-time">Giờ đóng</Label>
                 <Input
+                  id="v3-close-time"
                   type="time"
                   value={autoCfg.closeTime}
                   onChange={e => setAutoCfg(prev => ({ ...prev, closeTime: e.target.value }))}
-                  className="h-9"
+                  className="h-10 tabular-nums"
                 />
               </div>
             </div>

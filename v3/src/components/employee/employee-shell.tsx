@@ -454,35 +454,39 @@ export function EmployeeShell() {
   ];
 
   return (
-    <div className="min-h-screen pb-24 md:pb-10">
+    <div className="min-h-dvh pb-28 md:pb-10">
       <header className="sticky top-0 z-30 border-b bg-card/90 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-3xl items-center justify-between gap-2 px-4">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src={assetPath('/me-da.jpg')}
               alt="Mê Đá"
-              className="h-9 w-9 rounded-lg object-cover border shrink-0"
+              className="h-9 w-9 rounded-xl object-cover border shadow-2xs shrink-0"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="font-bold text-sm truncate">Mê Đá · Nhân viên</span>
+                <span className="font-bold text-sm tracking-tight truncate">
+                  Mê Đá<span className="hidden sm:inline"> · Nhân viên</span>
+                </span>
                 {config?.week && (
                   <Badge variant="outline" className="hidden sm:inline-flex text-[10px]">
                     {config.week}
                   </Badge>
                 )}
               </div>
-              <p className="text-[11px] text-muted-foreground truncate">Văn Khê · Ca &amp; Checklist</p>
+              <p className="text-[11px] text-muted-foreground truncate">
+                <span className="hidden sm:inline">Văn Khê · </span>Ca &amp; Checklist
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <Button
               type="button"
               variant="ghost"
               size="sm"
               onClick={handleNextEmployee}
-              className="text-xs px-2"
+              className="text-xs px-2.5"
               aria-label="Người tiếp theo"
               title="Dùng khi nhiều nhân viên bấm chung 1 điện thoại/máy tính bảng"
             >
@@ -521,7 +525,7 @@ export function EmployeeShell() {
                   variant="outline"
                   onClick={() => void syncOutboxNow(false)}
                   disabled={syncing}
-                  className="h-6 px-2 text-[11px]"
+                  className="h-7 px-2.5 text-[11px]"
                 >
                   <RefreshCw className={cn('h-3 w-3', syncing && 'animate-spin')} />
                   {syncing ? 'Đang đồng bộ…' : 'Đồng bộ ngay'}
@@ -532,8 +536,8 @@ export function EmployeeShell() {
         )}
 
         {/* Desktop top tabs */}
-        <div className="hidden md:block border-t bg-secondary/35">
-          <div className="mx-auto flex max-w-3xl items-center gap-1 px-4 py-1.5">
+        <div className="hidden md:block border-t bg-secondary/40">
+          <div className="mx-auto flex max-w-3xl items-center gap-1.5 px-4 py-1.5">
             {navItems.map(item => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -541,16 +545,22 @@ export function EmployeeShell() {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setTab(item.id)}
                   className={cn(
-                    'flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer',
+                    'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     active
                       ? 'bg-primary text-primary-foreground shadow-xs'
                       : 'text-muted-foreground hover:bg-card hover:text-foreground',
                   )}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-4 w-4" aria-hidden="true" />
                   {item.label}
+                  {item.id === 'history' && pendingCount > 0 && (
+                    <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                      {pendingCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -613,16 +623,18 @@ export function EmployeeShell() {
                     key={tpl.id}
                     type="button"
                     onClick={() => openChecklist(tpl.id, guessCurrentShift())}
-                    className="flex flex-col items-start gap-2 rounded-2xl border bg-background/60 p-4 text-left transition-all hover:border-primary hover:bg-card cursor-pointer"
+                    className="group flex flex-col items-start gap-2.5 rounded-2xl border bg-background/60 p-4 text-left transition-all duration-150 hover:border-primary/60 hover:bg-card hover:shadow-sm active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="flex w-full items-center justify-between">
                       <Badge variant={tpl.reportType === 'dau_ca' ? 'default' : 'secondary'}>
                         {tpl.reportType === 'dau_ca' ? 'Mốc 30p đầu ca' : 'Cuối ca & Kho'}
                       </Badge>
-                      <ClipboardCheck className="h-4 w-4 text-primary" />
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+                        <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+                      </span>
                     </div>
-                    <strong className="text-sm">{tpl.title}</strong>
-                    <p className="text-xs text-muted-foreground">{tpl.description}</p>
+                    <strong className="text-sm font-semibold text-foreground">{tpl.title}</strong>
+                    <p className="text-xs text-muted-foreground leading-relaxed">{tpl.description}</p>
                   </button>
                 ))}
               </CardContent>
@@ -639,6 +651,7 @@ export function EmployeeShell() {
                     type="button"
                     size="sm"
                     variant="outline"
+                    className="h-10 rounded-xl tabular-nums"
                     onClick={() => openChecklist(templates[0]?.id || 'dau_ca', code)}
                   >
                     Ca {label} ({time})
@@ -664,9 +677,9 @@ export function EmployeeShell() {
       {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
         aria-label="Menu điều hướng nhân viên"
-        className="fixed inset-x-0 bottom-0 z-40 border-t bg-card/95 backdrop-blur-md pb-safe md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t bg-card/95 backdrop-blur-lg shadow-[0_-6px_24px_-10px_rgba(44,30,20,0.16)] pb-safe md:hidden"
       >
-        <div className="grid grid-cols-4 h-15">
+        <div className="grid grid-cols-4 h-16">
           {navItems.map(item => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -674,13 +687,27 @@ export function EmployeeShell() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  'flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-                  active ? 'text-primary font-semibold' : 'text-muted-foreground',
+                  'relative flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                  active ? 'text-primary font-semibold' : 'text-muted-foreground font-medium',
                 )}
               >
-                <Icon className={cn('h-5 w-5', active && 'scale-105')} />
+                <span
+                  className={cn(
+                    'relative inline-flex items-center justify-center rounded-full px-3.5 py-1 transition-all duration-150',
+                    active && 'bg-primary/14',
+                  )}
+                >
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                  {item.id === 'history' && pendingCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-2.5 top-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-card"
+                    />
+                  )}
+                </span>
                 <span>{item.label}</span>
               </button>
             );

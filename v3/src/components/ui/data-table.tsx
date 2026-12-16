@@ -11,7 +11,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
-import { ArrowUpDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox, Search } from 'lucide-react';
 import { Input } from './input';
 import { Button } from './button';
 import { cn } from '@/lib/utils';
@@ -66,23 +66,33 @@ export function DataTable<TData, TValue>({
         {toolbar && <div className="flex flex-wrap items-center gap-2">{toolbar}</div>}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border bg-card">
+      <div className="overflow-x-auto rounded-xl border border-border/85 bg-card">
         <table className="w-full text-sm">
-          <thead className="border-b bg-secondary/50 text-xs text-muted-foreground">
+          <thead className="border-b bg-secondary/55 text-[11px] uppercase tracking-wider text-muted-foreground">
             {table.getHeaderGroups().map(headerGroup => (
               <tr key={headerGroup.id}>
                 {headerGroup.headers.map(header => {
                   const canSort = header.column.getCanSort();
+                  const sorted = header.column.getIsSorted();
                   return (
-                    <th key={header.id} className="px-3 py-2.5 text-left font-semibold whitespace-nowrap">
+                    <th key={header.id} className="px-3.5 py-2.5 text-left font-semibold whitespace-nowrap">
                       {header.isPlaceholder ? null : canSort ? (
                         <button
                           type="button"
                           onClick={header.column.getToggleSortingHandler()}
-                          className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer"
+                          className={cn(
+                            'inline-flex items-center gap-1 hover:text-foreground cursor-pointer transition-colors',
+                            sorted && 'text-primary font-bold',
+                          )}
                         >
                           {flexRender(header.column.columnDef.header, header.getContext())}
-                          <ArrowUpDown className="h-3.5 w-3.5 opacity-60" />
+                          {sorted === 'asc' ? (
+                            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : sorted === 'desc' ? (
+                            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ArrowUpDown className="h-3.5 w-3.5 opacity-55" aria-hidden="true" />
+                          )}
                         </button>
                       ) : (
                         flexRender(header.column.columnDef.header, header.getContext())
@@ -93,7 +103,7 @@ export function DataTable<TData, TValue>({
               </tr>
             ))}
           </thead>
-          <tbody className="divide-y">
+          <tbody className="divide-y divide-border/70">
             {table.getRowModel().rows.length ? (
               table.getRowModel().rows.map(row => (
                 <tr
@@ -105,7 +115,7 @@ export function DataTable<TData, TValue>({
                   )}
                 >
                   {row.getVisibleCells().map(cell => (
-                    <td key={cell.id} className="px-3 py-2.5 align-middle">
+                    <td key={cell.id} className="px-3.5 py-2.5 align-middle">
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>
                   ))}
@@ -113,8 +123,11 @@ export function DataTable<TData, TValue>({
               ))
             ) : (
               <tr>
-                <td colSpan={columns.length} className="px-4 py-8 text-center text-muted-foreground">
-                  {emptyText}
+                <td colSpan={columns.length} className="px-4 py-10 text-center text-muted-foreground">
+                  <div className="flex flex-col items-center gap-2">
+                    <Inbox className="h-7 w-7 opacity-45" aria-hidden="true" />
+                    <span className="text-sm">{emptyText}</span>
+                  </div>
                 </td>
               </tr>
             )}
@@ -124,13 +137,14 @@ export function DataTable<TData, TValue>({
 
       {table.getPageCount() > 1 && (
         <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span>
+          <span className="tabular-nums">
             Trang {table.getState().pagination.pageIndex + 1} / {table.getPageCount()} ({table.getFilteredRowModel().rows.length} dòng)
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <Button
               variant="outline"
               size="sm"
+              aria-label="Trang trước"
               onClick={() => table.previousPage()}
               disabled={!table.getCanPreviousPage()}
             >
@@ -139,6 +153,7 @@ export function DataTable<TData, TValue>({
             <Button
               variant="outline"
               size="sm"
+              aria-label="Trang sau"
               onClick={() => table.nextPage()}
               disabled={!table.getCanNextPage()}
             >

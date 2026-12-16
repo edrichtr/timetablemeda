@@ -4,9 +4,11 @@ import * as React from 'react';
 import {
   AlertTriangle,
   CalendarCheck,
+  CalendarClock,
   CalendarPlus,
   CheckCircle2,
   ChevronRight,
+  Circle,
   ClipboardCheck,
   Clock,
   CloudOff,
@@ -17,7 +19,6 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Input, Label } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DAY_NAMES, SHIFTS, ShiftCode } from '@/lib/constants';
 import {
@@ -54,6 +55,13 @@ interface TodayViewProps {
 
 const normName = (v: unknown) =>
   String(v || '').trim().normalize('NFC').replace(/\p{Diacritic}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase();
+
+function initialsFromName(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'MĐ';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
+}
 
 export function TodayView({
   config,
@@ -136,37 +144,47 @@ export function TodayView({
 
   const regOpen = ready ? isRegistrationOpen(config, effectiveMs) : !config?.locked;
   const nextReset = ready ? getNextResetTime(new Date(effectiveMs), config?.autoSchedule) : null;
+  const graceProgressPct =
+    isInGrace && openDue != null
+      ? Math.max(0, Math.min(100, ((openDue - effectiveMs) / (OPEN_CHECKLIST_GRACE_MINUTES * 60000)) * 100))
+      : 0;
 
   return (
     <div className="space-y-4">
-      <Card className="border-primary/25 bg-gradient-to-br from-card via-card to-secondary/35">
-        <CardHeader className="pb-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <CardDescription className="flex items-center gap-1.5 text-xs font-medium text-primary">
-                <CalendarCheck className="h-3.5 w-3.5" />
-                {todayIso ? `Hôm nay · ${todayIso}` : 'Hôm nay'}
-              </CardDescription>
-              <CardTitle className="mt-1 text-xl">
-                {employeeName ? `Chào ${employeeName}` : 'Chào bạn đến ca Mê Đá'}
-              </CardTitle>
-            </div>
+      <Card className="border-primary/25 bg-gradient-to-br from-card via-card to-secondary/40">
+        <CardHeader className="pb-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <CardDescription className="flex items-center gap-1.5 text-xs font-semibold text-primary whitespace-nowrap">
+              <CalendarCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="tabular-nums">{todayIso ? `Hôm nay · ${todayIso}` : 'Hôm nay'}</span>
+            </CardDescription>
             <Button
               type="button"
               size="sm"
               variant="outline"
               onClick={() => setEditingProfile(v => !v)}
-              className="shrink-0"
+              className="shrink-0 h-8 px-2.5 text-xs"
             >
               <UserCheck className="h-3.5 w-3.5" />
               {employeeName ? 'Đổi tên' : 'Nhập tên'}
             </Button>
           </div>
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              aria-hidden="true"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground font-bold text-sm shadow-xs"
+            >
+              {initialsFromName(employeeName)}
+            </div>
+            <CardTitle className="text-lg sm:text-xl leading-snug text-balance min-w-0">
+              {employeeName ? `Chào ${employeeName}` : 'Chào bạn đến ca Mê Đá'}
+            </CardTitle>
+          </div>
         </CardHeader>
 
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-3.5">
           {editingProfile && (
-            <div className="rounded-xl border bg-background/70 p-3">
+            <div className="rounded-xl border bg-background/80 p-3.5">
               <StaffIdentityFields
                 staff={staffPublic}
                 nameId="today-emp-name"
@@ -183,17 +201,17 @@ export function TodayView({
             </div>
           )}
 
-          <div className="rounded-xl border bg-card/90 p-3.5 space-y-2.5">
+          <div className="rounded-xl border border-border/75 bg-secondary/45 dark:bg-secondary/55 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-primary/12 text-primary font-bold text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/14 text-primary font-bold text-xs">
                   {shiftInfo[0]}
                 </span>
-                <div>
-                  <div className="text-sm font-semibold">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">
                     {todayShifts.length ? `Ca được xếp hôm nay: ${shiftInfo[1]}` : `Ca hiện tại: ${shiftInfo[1]}`}
                   </div>
-                  <div className="text-xs text-muted-foreground">Khung giờ {shiftInfo[2]}</div>
+                  <div className="text-xs text-muted-foreground tabular-nums">Khung giờ {shiftInfo[2]}</div>
                 </div>
               </div>
 
@@ -203,17 +221,17 @@ export function TodayView({
                   Đã nộp đầu ca
                 </Badge>
               ) : isOverdueOpen ? (
-                <Badge variant="destructive">
+                <Badge variant="destructive" className="tabular-nums">
                   <AlertTriangle className="h-3 w-3" />
                   Quá 30p đầu ca (+{Math.max(1, Math.ceil((effectiveMs - openDue!) / 60000))}p)
                 </Badge>
               ) : isInGrace ? (
-                <Badge variant="warning">
+                <Badge variant="warning" className="tabular-nums">
                   <Clock className="h-3 w-3" />
                   Còn {fmtCountdown(openDue! - effectiveMs)}
                 </Badge>
               ) : isBeforeShift ? (
-                <Badge variant="outline">
+                <Badge variant="outline" className="tabular-nums">
                   <Clock className="h-3 w-3" />
                   Bắt đầu sau {fmtCountdown(openStart! - effectiveMs)}
                 </Badge>
@@ -222,12 +240,48 @@ export function TodayView({
               )}
             </div>
 
-            {closeSubmittedToday && (
-              <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Checklist cuối ca hôm nay đã ghi nhận ✓
+            {isInGrace && (
+              <div className="space-y-1">
+                <div
+                  role="progressbar"
+                  aria-label="Thời gian còn lại của mốc 30 phút đầu ca"
+                  aria-valuenow={Math.round(graceProgressPct)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-background/80"
+                >
+                  <div
+                    className="h-full rounded-full bg-amber-500 transition-all duration-500"
+                    style={{ width: `${graceProgressPct}%` }}
+                  />
+                </div>
               </div>
             )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium',
+                  openSubmittedToday
+                    ? 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-background/70 text-muted-foreground',
+                )}
+              >
+                {openSubmittedToday ? <CheckCircle2 className="h-3 w-3" /> : <Circle className="h-3 w-3 opacity-60" />}
+                Đầu ca {openSubmittedToday ? 'đã xong' : 'chưa nộp'}
+              </span>
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium',
+                  closeSubmittedToday
+                    ? 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-background/70 text-muted-foreground',
+                )}
+              >
+                {closeSubmittedToday ? <CheckCircle2 className="h-3 w-3" /> : <Circle className="h-3 w-3 opacity-60" />}
+                Cuối ca {closeSubmittedToday ? 'đã xong ✓' : 'chờ cuối ca'}
+              </span>
+            </div>
           </div>
 
           {pendingCount > 0 && (
@@ -251,7 +305,7 @@ export function TodayView({
                 type="button"
                 size="lg"
                 variant={isOverdueOpen && preferredTpl.reportType === 'dau_ca' ? 'accent' : 'default'}
-                className="w-full h-13 text-base shadow-md"
+                className="w-full h-13 text-base shadow-md hover:shadow-lg"
                 onClick={() => onOpenChecklist(preferredTpl.id, activeShift)}
               >
                 <ClipboardCheck className="h-5 w-5" />
@@ -293,22 +347,30 @@ export function TodayView({
           <CardDescription>{formatWeekRange(config?.week)}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-            <div className="rounded-lg bg-secondary/50 px-3 py-2">
-              <span className="text-muted-foreground block">Hạn đóng đơn (giờ VN)</span>
-              {config === null ? (
-                <Skeleton className="mt-1 h-4 w-32" />
-              ) : (
-                <strong className="text-foreground">{formatDeadlineVietnam(config?.deadlineMs ?? config?.deadline)}</strong>
-              )}
+          <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
+            <div className="flex items-start gap-2.5 rounded-xl border border-border/50 bg-secondary/45 px-3 py-2.5">
+              <Clock className="h-4 w-4 shrink-0 text-primary mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="text-muted-foreground block">Hạn đóng đơn (giờ VN)</span>
+                {config === null ? (
+                  <Skeleton className="mt-1 h-4 w-32" />
+                ) : (
+                  <strong className="text-foreground tabular-nums">
+                    {formatDeadlineVietnam(config?.deadlineMs ?? config?.deadline)}
+                  </strong>
+                )}
+              </div>
             </div>
-            <div className="rounded-lg bg-secondary/50 px-3 py-2">
-              <span className="text-muted-foreground block">Tự mở đơn tuần tới</span>
-              {config === null ? (
-                <Skeleton className="mt-1 h-4 w-32" />
-              ) : (
-                <strong className="text-foreground">{nextReset ? nextReset.formatted : '—'}</strong>
-              )}
+            <div className="flex items-start gap-2.5 rounded-xl border border-border/50 bg-secondary/45 px-3 py-2.5">
+              <CalendarClock className="h-4 w-4 shrink-0 text-primary mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="text-muted-foreground block">Tự mở đơn tuần tới</span>
+                {config === null ? (
+                  <Skeleton className="mt-1 h-4 w-32" />
+                ) : (
+                  <strong className="text-foreground tabular-nums">{nextReset ? nextReset.formatted : '—'}</strong>
+                )}
+              </div>
             </div>
           </div>
 
@@ -327,12 +389,26 @@ export function TodayView({
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <ul className="space-y-1.5 text-xs text-muted-foreground list-disc pl-4">
-            {CHECKLIST_RULES.map(rule => (
-              <li key={rule} className={cn(rule.includes('30 phút') && 'text-foreground font-medium')}>
-                {rule}
-              </li>
-            ))}
+          <ul className="space-y-2 text-xs text-muted-foreground">
+            {CHECKLIST_RULES.map(rule => {
+              const critical = rule.includes('30 phút');
+              return (
+                <li
+                  key={rule}
+                  className={cn(
+                    'flex items-start gap-2 leading-relaxed',
+                    critical && 'text-foreground font-medium rounded-lg bg-amber-500/10 px-2.5 py-2 border border-amber-500/25',
+                  )}
+                >
+                  {critical ? (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-primary mt-0.5" aria-hidden="true" />
+                  )}
+                  <span>{rule}</span>
+                </li>
+              );
+            })}
           </ul>
         </CardContent>
       </Card>
